@@ -5,15 +5,15 @@ go 1.26.0
 require (
 	github.com/containerd/containerd v1.7.36
 	github.com/containerd/containerd/api v1.8.0
-	github.com/containerd/continuity v0.4.4
+	github.com/containerd/continuity v0.5.0
 	github.com/containerd/platforms v0.2.1
-	github.com/klauspost/compress v1.16.7
+	github.com/klauspost/compress v1.20.5
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.50.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
-	k8s.io/cri-api v0.37.2
+	k8s.io/cri-api v0.37.3
 )
 
 require (
