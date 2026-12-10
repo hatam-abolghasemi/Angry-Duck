@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Dependencies:** `klauspost/compress` 1.20.5 (was 1.16.7),
+  `containerd/continuity` 0.5.0 (0.4.4), `golang.org/x/sys` 0.51.0
+  (0.49.0), CRI API 0.37.4 (0.37.2), and with them `golang.org/x/net`
+  0.62.0, `x/sync` 0.24.0 and `x/text` 0.43.0; images build with Go 1.27.4
+  (1.27.3). Nothing behaves differently; the worker binary is 56 KB larger.
+
 ## 1.15.1
 
 ### Fixed
