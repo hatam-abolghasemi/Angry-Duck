@@ -90,15 +90,15 @@ every node holds, and plans all the work. A **worker** on every node reports
 its disk, images and layers, and does the pulling, sending, receiving, mirroring
 and cleanup.
 
-| Feature | What it does | Details |
-|---|---|---|
-| **Preheat** | Image pre-pull on push: the few nodes that already hold most of the image pull it, so the registry serves little more than the changed layers. | [Preheat](docs/preheat.md) |
-| **Propagation** | Every other node gets each layer from whichever node already has it, the moment any node has it. The registry serves each layer about once. | [Propagation](docs/propagation.md) |
-| **Rescue** | A pod stuck in `ImagePullBackOff` gets its image copied from a node that has it, for any image. | [Rescue](docs/rescue.md) |
-| **Transfers** | Only missing layers move, as digest-verified blobs from any peer, with snapshots as a last resort. | [Transfers](docs/transfers.md) |
-| **Mirror** | A pull-only mirror on every node answers containerd from the node or a peer, even one still receiving the layer, tags included, and falls back to the registry. | [Mirror](docs/mirror.md) |
-| **Companion images** | Sidecars of app pods (exporters, proxies, agents), found on their own, kept on every node so a rescheduled pod never waits for them. | [Companion images](docs/companions.md) |
-| **Image cleanup** | Removes images unused for an hour, and oldest first when the disk is above 70% (down to 40%). One node keeps a copy of every image that went unused, for 24 hours of rollbacks. Every feature has an on/off switch. | [Image cleanup](docs/image-cleanup.md) |
+| Feature | What it does | 
+|---|---|
+| [Preheat](docs/preheat.md) | Image pre-pull on push: the few nodes that already hold most of the image pull it, so the registry serves little more than the changed layers. |
+| [Propagation](docs/propagation.md) | Every other node gets each layer from whichever node already has it, the moment any node has it. The registry serves each layer about once. |
+| [Rescue](docs/rescue.md) | A pod stuck in `ImagePullBackOff` gets its image copied from a node that has it, for any image. |
+| [Transfers](docs/transfers.md) | Only missing layers move, as digest-verified blobs from any peer, with snapshots as a last resort. |
+| [Mirror](docs/mirror.md) | A pull-only mirror on every node answers containerd from the node or a peer, even one still receiving the layer, tags included, and falls back to the registry. |
+| [Companion images](docs/companions.md) | Sidecars of app pods (exporters, proxies, agents), found on their own, kept on every node so a rescheduled pod never waits for them. |
+| [Image cleanup](docs/image-cleanup.md) | Removes images unused for an hour, and oldest first when the disk is above 70% (down to 40%). One node keeps a copy of every image that went unused, for 24 hours of rollbacks. Every feature has an on/off switch. |
 
 ## Quick start
 
