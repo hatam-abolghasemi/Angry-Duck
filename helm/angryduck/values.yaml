@@ -59,6 +59,9 @@ ingress:
   host: angryduck.example.com
   path: /webhook/preheat
 
+gateway:
+  enabled: false
+
 serviceMonitor:
   enabled: true
   labels:
