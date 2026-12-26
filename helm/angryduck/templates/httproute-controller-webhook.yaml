@@ -9,16 +9,16 @@ metadata:
     app.kubernetes.io/component: controller
 spec:
   parentRefs:
-    - name: {{ .Values.gateway.name }}
-      namespace: {{ .Values.gateway.namespace }}
-      sectionName: {{ .Values.gateway.sectionName }}
+    - name: gateway
+      namespace: {{ .Release.Namespace }}
+      sectionName: https
   hostnames:
-    - {{ .Values.gateway.host | quote }}
+    - {{ .Values.gateway.hostname | quote }}
   rules:
     - matches:
         - path:
             type: Exact
-            value: {{ .Values.gateway.path | quote }}
+            value: /webhook/preheat
       backendRefs:
         - name: angryduck-controller
           port: 8080
