@@ -1,14 +1,136 @@
 # Changelog
 
-## Unreleased
+## 1.16.0
+
+How long releases take, from the push to the last new pod Ready, and how
+much of it was spent waiting for images. The dashboard shows missing data as
+missing, not as 0. Fixes from a security and stability review. And the webhook
+is exposed with a Gateway API `HTTPRoute` by default, instead of an Ingress:
+**read Upgrading first**, also for the token Secrets, which are now required.
+
+### Added
+
+- **Release times.** The controller follows each preheated image to the
+  Deployments, StatefulSets and DaemonSets that roll it out, and measures the
+  time before the deploy, the rollout, and the part of the rollout during
+  which a new pod waited for the image. The first rollout of a push counts,
+  once per component: scaling, restarts, node moves and rollbacks don't. It
+  only measures; preheats, spreads and cleanup don't use it. See
+  [Release times](docs/observability.md#release-times).
+  - **Metrics:** `angryduck_controller_releases_total{result,image_ready}`,
+    `angryduck_controller_release_pods_total{image_ready}` and the histogram
+    `angryduck_controller_release_seconds{stage,image_ready}` for the
+    cluster; `angryduck_controller_release_stage_seconds` and
+    `angryduck_controller_release_finished_timestamp_seconds`, event metrics,
+    per component and image.
+  - `RELEASES_ENABLED` (default `true`, controller) turns it off.
+    `RELEASE_WINDOW_S` (default `86400`): how long a push is remembered, and
+    how long a rollout may take. `RELEASE_MAX_WATCHES` (default `50`):
+    rollouts followed side by side.
+  - `/status` lists the `releases` going on.
+- **Pod image pulls.** `angryduck_controller_pod_image_pull_seconds{image,
+  node, component_namespace, component_kind, component}`, how long a pod's
+  latest pull of an image took, from kubelet's `Pulling` event to its
+  `Pulled` event. kubelet's own histogram stops at the node; this one names
+  the Deployment, StatefulSet, DaemonSet or CronJob that waited (never the
+  pod). Images already on the node leave nothing. An event metric, on
+  `/metrics` for `METRICS_EVENT_TTL_S`;
+  `POD_PULL_METRICS_ENABLED` (default `true`, controller) turns it off. See
+  [Observability](docs/observability.md#pod-image-pulls).
+- **Dashboard:** a *Releases* tab (releases, how many never waited for an
+  image, release and rollout time, this time range against the one before,
+  rollouts whose image was ready against those that waited, and every
+  component), a collapsed *Pod image pulls by component* row on the Impact
+  tab, and *Pulls by Pods* on the Image tab.
+- **Helm:** `gateway.*` values for an `HTTPRoute` in front of the webhook: the
+  Gateway's name, namespace and listener, the hostname and the path (another
+  path is rewritten to `/webhook/preheat`).
 
 ### Changed
 
+- **Dashboard: missing data is no longer 0.** A 0 now means that the
+  controller, the workers, kubelet or kube-state-metrics reported and nothing
+  happened. While they don't report, numbers show a grey – and lines stop;
+  before, a controller that was down read as "0 images can't be pulled".
+  Ratios and durations with nothing to measure show – too. Only *Workers
+  Up*, *Workers* and *Controllers* still count to 0.
+- **The webhook's `HTTPRoute` is on by default, the Ingress off**
+  (`gateway.enabled: true`, `ingress.enabled: false`). In the plain manifests
+  the route is `k8s/httproute-controller-webhook.yaml`, and the Ingress moved
+  to `k8s/optional/`.
+- **The controller's ClusterRole can list and watch events**, for the pull
+  metric, and **`get` Deployments, StatefulSets and DaemonSets**, to know how
+  many new pods a rollout needs. Without the latter the controller logs a
+  warning per release and counts none.
+- **The controller holds less memory, and steadily.** It gave freed memory
+  back only after 5 seconds without a request, which on a big cluster never
+  happens: every worker reports every 15 seconds. Heartbeats no longer count,
+  and controller and workers now give it back at most a minute after the work
+  that left it. Big reports are read two at a time and in one piece. With 107
+  simulated workers: about 15 MiB after an image landed on every node (was
+  24-26, and it stayed there), and a peak of 35-42 MiB when the controller
+  restarts (was 68). See the [resource ledger](docs/maintaining/resources.md#reports-on-the-controller).
 - **Dependencies:** `klauspost/compress` 1.20.5 (was 1.16.7),
   `containerd/continuity` 0.5.0 (0.4.4), `golang.org/x/sys` 0.51.0
-  (0.49.0), CRI API 0.37.4 (0.37.2), and with them `golang.org/x/net`
-  0.62.0, `x/sync` 0.24.0 and `x/text` 0.43.0; images build with Go 1.27.4
-  (1.27.3). Nothing behaves differently; the worker binary is 56 KB larger.
+  (0.49.0), CRI API 0.37.4 (0.37.2), `golang.org/x/net` 0.64.0, `x/sync`
+  0.25.0, `x/text` 0.44.0, OpenTelemetry 1.47.0 and `moby/sys/user` 0.4.1;
+  images build with Go 1.27.5 (1.27.3).
+
+### Security
+
+- **A missing token no longer opens anything.** Without the
+  `angryduck-webhook-token` Secret the webhook answers `401`, and without the
+  `angryduck-rescue-token` Secret so do `/report`, `/pull` and `/pull/cancel`;
+  they accepted everyone before. `AUTH_MODE=warn` lets requests through and
+  logs them.
+- **Go 1.27.5, `golang.org/x/net`, OpenTelemetry and `moby/sys/user` are
+  updated** for published vulnerabilities in the versions used before.
+- **containerd is pointed at the mirror only while the mirror holds its
+  port.** The worker used to write `hosts.toml` even when another process had
+  the port: that process would have received containerd's requests and the
+  mirror's token. Now the files are removed, pulls go straight to the
+  registry, and the worker keeps trying to listen.
+- **Image references are checked.** The webhook answers `400` to one that
+  can't be valid (it answered `202` before), and a registry name can no
+  longer lead a `hosts.toml` write out of `certs.d`.
+- **Digests from a registry must be whole sha256 digests.**
+- **Request bodies are bounded** on the webhook, `/report`, `/pull`,
+  `/pull/cancel` and `/rescue`, and headers must arrive within
+  `HTTP_HEADER_TIMEOUT_S` (default `10`, controller and worker).
+- Rejected requests are logged at most once a minute per endpoint.
+- The controller image runs as user 65532 by itself, not only through the
+  manifests.
+- The release workflow's jobs only get the permissions each one needs.
+
+### Fixed
+
+- **The image cleanup never removes images containerd marks pinned**, as
+  kubelet's doesn't. A sandbox image without `pause` in its name could be
+  removed, and new pods then had to pull it again to start.
+- `hosts.toml` is replaced in one step: a pull can no longer read half a file.
+- Files a killed worker left are taken over at startup also for registries
+  with no image on the node.
+- A pod or event watch the API server keeps ending is retried with a growing
+  wait instead of in a tight loop.
+- Docs: the by-hand bootstrap commands used the webhook's token where the
+  shared one is needed, and the hardening checklist said the chart creates the
+  token Secrets. It doesn't.
+
+### Upgrading
+
+- **Both token Secrets must exist before upgrading**, each with at least 32
+  characters (see [Installation](docs/installation.md)). Without the shared
+  one no worker is accepted; without the webhook's, preheats stop. They are
+  read once at startup: restart the pods after creating one.
+- **To keep the Ingress**, set `ingress.enabled: true` and
+  `gateway.enabled: false` before upgrading. Values that only set
+  `ingress.host` relied on the old default: Helm would remove the Ingress and
+  create a route for `angryduck.example.com`, and CI's calls would stop
+  reaching the webhook, quietly if CI ignores their failure.
+- **To move to the Gateway API**, set `gateway.name`, `gateway.namespace`,
+  `gateway.sectionName` and `gateway.hostname`. Without the Gateway API CRDs
+  Helm refuses the upgrade and changes nothing.
+- With plain manifests, apply `k8s/clusterrole-controller.yaml` too.
 
 ## 1.15.1
 
