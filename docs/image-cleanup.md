@@ -117,6 +117,8 @@ find what fills it, or raise `GC_HIGH_UTILIZATION` and `GC_LOW_UTILIZATION`
 - a rescue's temporary base images;
 - images whose name contains a `GC_PROTECT_SUBSTRINGS` entry (`pause` by
   default);
+- images containerd marks pinned (`io.cri-containerd.pinned`), as kubelet's
+  own cleanup does: the sandbox image every pod needs, whatever its name;
 - a retention copy, until its time is up.
 
 ## Mechanics

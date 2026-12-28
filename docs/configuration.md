@@ -47,6 +47,8 @@ MIRROR_ENABLED              the pull-only registry mirror
 IMAGE_REPAIR_ENABLED        in-place repair of broken images
 LAYER_INVENTORY_ENABLED     layer inventory reports
 INVENTORY_EVENTS_ENABLED    following containerd's events
+POD_PULL_METRICS_ENABLED    how long pods' image pulls took, from kubelet's events
+RELEASES_ENABLED            how long releases took, from the preheat to the last new pod Ready
 ```
 
 For example, `GC_ENABLED=false` leaves image cleanup to kubelet: no age rule,
@@ -67,10 +69,15 @@ holds it.
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `METRICS_LABEL_REGISTRY` | `false` | Add a `registry` label to pull metrics. The set of registries is unbounded, so it is off by default. |
 | `METRICS_EVENT_TTL_S` | `15` | How long an event metric (a spread ending, a node getting an image, a pull, a repair, a removal) stays on `/metrics` after it happened, for Prometheus to scrape it; Prometheus keeps the history (see [Observability](observability.md#image-history)). Match it to your scrape interval: an event that lives less than a scrape apart can be missed. `0` turns them off. |
+| `POD_PULL_METRICS_ENABLED` | `true` | Controller only. Follow kubelet's `Pulled` events and publish how long each pod's image pull took, per image, node and component (`angryduck_controller_pod_image_pull_seconds`, an event metric; see [Observability](observability.md#pod-image-pulls)). Needs `list` and `watch` on events in the controller's ClusterRole. |
+| `RELEASES_ENABLED` | `true` | Controller only. Follow each preheated image to the components that roll it out, and publish how long their releases took (see [Release times](observability.md#release-times)). Needs `list` and `watch` on pods and `get` on Deployments, StatefulSets and DaemonSets in the controller's ClusterRole. |
+| `RELEASE_WINDOW_S` | `86400` | How long after its preheat an image's first rollout in a component still counts as its release, and how long a rollout may take before it counts as unfinished. Raise it if deploys wait longer than a day for approval. `0` turns release times off. |
+| `RELEASE_MAX_WATCHES` | `50` | How many rollouts are followed side by side, each with one watch on its new pods. Further ones wait for a free place; their times stay right, since pods carry their own. |
 | `IDLE_CONN_TIMEOUT_S` | `60` | Controller and worker. A keep-alive connection between Angry Duck processes (worker to worker, controller to worker, the mirror to the controller) idle this long is closed, on both sides; the mirror's own server (`MIRROR_LISTEN_ADDR`) closes idle connections from containerd after it too. A safety net: connections are already closed when the work that used them ends (a node's last spread job, a repair, its last rescue, the controller's last spread). `0`: only then. |
-| `RESCUE_TOKEN_PATH` | `/etc/angryduck/rescue-token/token` | Shared bearer token file, 32+ characters. Needed by rescue, propagation, spreading, image retention and the mirror. Read once at startup. With a token, `/report`, `/pull` and `/pull/cancel` also require it. |
-| `WEBHOOK_TOKEN_PATH` | `/etc/angryduck/webhook-token/token` | Controller only. CI's bearer token for `/webhook/preheat`, 32+ characters. If the file is missing, the webhook is unauthenticated; if it exists but is unusable, the controller exits. |
-| `AUTH_MODE` | `enforce` | `enforce` rejects control requests without the token; `warn` allows and logs them. Use `warn` only while upgrading controller and workers, then remove it. |
+| `HTTP_HEADER_TIMEOUT_S` | `10` | Controller and worker, the mirror included. How long a client may take to send a request's headers before its connection is closed, so slow or stuck clients can't pile up connections. Bodies and transfers aren't bounded by it. `0`: no limit. |
+| `RESCUE_TOKEN_PATH` | `/etc/angryduck/rescue-token/token` | Shared bearer token file, 32+ characters. Needed by rescue, propagation, spreading, image retention and the mirror. Read once at startup. `/report`, `/pull` and `/pull/cancel` require it too; without a token they refuse every request, unless `AUTH_MODE=warn`. |
+| `WEBHOOK_TOKEN_PATH` | `/etc/angryduck/webhook-token/token` | Controller only. CI's bearer token for `/webhook/preheat`, 32+ characters. If the file is missing, the webhook refuses every request (`401`), unless `AUTH_MODE=warn`; if it exists but is unusable, the controller exits. |
+| `AUTH_MODE` | `enforce` | `enforce` rejects control requests without the token; `warn` allows and logs them, on the webhook too while it has no token. Use `warn` only while upgrading controller and workers, then remove it. |
 | `REGISTRY_CREDENTIALS_PATH` | *(empty)* | dockerconfigjson covering every private registry, for seed pulls and manifest reads. |
 
 ## Controller

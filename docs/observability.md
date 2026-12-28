@@ -14,9 +14,15 @@ Rows of things that only happen when something goes wrong, or only while a
 spread runs (seed pulls, propagation, rescues, repairs, broken images, peer
 traffic and leftovers, the transfers running right now), start collapsed: a
 row title on a healthy cluster, the panels one click away. Empty panels say so
-("Nothing is stuck pulling right now"). Lines don't break: a series that
-disappears for a while (nothing stuck, no spread running) is drawn at 0. Long
-tables page.
+("Nothing is stuck pulling right now"). Long tables page.
+
+A 0 is a real 0: the source was reporting, and nothing was stuck, running or
+counted. A series that comes and goes is drawn at 0 in between, so lines don't
+break. While the source itself is missing (the controller, a worker, kubelet
+or kube-state-metrics isn't scraped), numbers show a grey – and lines stop. A
+ratio or a duration with nothing to measure shows – too. *Workers Up*,
+*Workers* and *Controllers* do count to 0, because nobody reporting is what
+they are there to show.
 
 Numbers "in range" stay cheap on long ranges: counts and bytes are added up
 interval by interval (their sparkline shows when it happened), ratios,
@@ -34,8 +40,9 @@ yours there).
 | Tab | Answers |
 |---|---|
 | **Overview** | Is Angry Duck healthy, and is it saving anything? Workers up out of the nodes the DaemonSet should run on, images that can't be pulled and images that can't start, spreads in the time range, mirror hit ratio, bytes from peers; a node table, worst first (uptime, stuck, broken, cleanup, mirror hits, bytes from and to peers, memory, containerd calls); where delivered image bytes came from, and all of them against the registry's share, added up over the range; stuck and broken images per node, and the nodes that lost containerd's events in the time range, if any. |
-| **Impact** | What Angry Duck changes for the pods, and what it costs. Activity: new image versions, pod starts, kubelet's own pulls, pulls per pod start, pulls Angry Duck saved, restarts, and the workloads creating the most pods. Pulls and pod start: time spent pulling, its share of pod start, kubelet's pull p95, bytes kept off the registry, failed pulls, disk pressure, containers waiting on images, image delivery against all inbound node traffic. Kubelet pulls: pull time as a heatmap and as percentiles, pulls by image size, and pull time per image size and per node. Disk: containerd's disk per node, and disk pressure, evictions and kubelet's image GC if they happened. The node: Angry Duck's CPU throttling and memory against its limits, and disk busy. |
-| **Image** | Everything about one image (pick it in **Tag**, or click it anywhere): the spread's progress, how long it took and how it ended; per node, how it got the image (peer, registry, seed, rescue, ...), how long after the preheat, bytes and time per side. *On the nodes*: per node, how many images are in use, unused, kept as the retention copy or broken, and how many go within the hour; then every node and image with its state, the pods running it there, when the cleanup removes it (red under 10 minutes), its size and when the node got it. The components and pods using one picked tag, on which nodes and in which state; seed pulls, repairs, which nodes removed it and when the next ones will. On *All*, the tables list every recent image. |
+| **Releases** | How long releases take, and whether they wait for images: releases in the time range, the share that never waited, median release and rollout time, the share of rollout time spent waiting, unfinished ones; this time range against the one before it (30 days: the monthly answer); rollouts whose image was ready against those that waited; rollout time and image readiness over time; every component with its releases and times; release by release, collapsed. Its **Namespace** and **Component** filters, and the image filters, apply to the two component tables. |
+| **Impact** | What Angry Duck changes for the pods, and what it costs. Activity: new image versions, pod starts, kubelet's own pulls, pulls per pod start, pulls Angry Duck saved, restarts, and the workloads creating the most pods. Pulls and pod start: time spent pulling, its share of pod start, kubelet's pull p95, bytes kept off the registry, failed pulls, disk pressure, containers waiting on images, image delivery against all inbound node traffic. Kubelet pulls: pull time as a heatmap and as percentiles, pulls by image size, and pull time per image size and per node. *Pod image pulls by component* (collapsed): the same pulls by the Deployment, StatefulSet, DaemonSet or CronJob that waited for them, over time and as a table. Disk: containerd's disk per node, and disk pressure, evictions and kubelet's image GC if they happened. The node: Angry Duck's CPU throttling and memory against its limits, and disk busy. |
+| **Image** | Everything about one image (pick it in **Tag**, or click it anywhere): the spread's progress, how long it took and how it ended; per node, how it got the image (peer, registry, seed, rescue, ...), how long after the preheat, bytes and time per side. *On the nodes*: per node, how many images are in use, unused, kept as the retention copy or broken, and how many go within the hour; then every node and image with its state, the pods running it there, when the cleanup removes it (red under 10 minutes), its size and when the node got it. The components and pods using one picked tag, on which nodes and in which state; the latest pull by a pod of each component on each node, seed pulls, repairs, which nodes removed it and when the next ones will. On *All*, the tables list every recent image. |
 | **Delivery** | How images reach nodes: every running spread with nodes and layers per state, what each node still lacks, the transfers running, throughput per path, streaming and the slow-chain guard, bytes resumed and thrown away, layers unpacked on arrival; *Timings* (collapsed): how long each stage of a blob's life on a node takes (source answer, transfer, commit, unpack by compression, where the worker's own unpacks spend their time, registering, time to ready), stage by stage and node by node; seed pulls; preheat and propagation in collapsed rows. |
 | **Rescue & Repair** | What is stuck or broken, and who it hits: stuck pulls per node and image with why the pull failed, rescue state and failures in a row, broken images, the pods waiting on them and kubelet's reason, rescues, layers by delivery method, repairs and their downloads. |
 | **Mirror & Registry** | The mirror's hit ratio (per node in the Overview's node table), requests and bytes; tags it resolved, by what the registry answered and where the manifest came from; what each registry answered at the last origin check; images their registry no longer serves, the copies left and the containers using them. |
@@ -206,6 +213,9 @@ the first event too.
 | `angryduck_controller_companion_bytes` | gauge | | Bytes of the kept companion images together. |
 | `angryduck_controller_companion_nodes` | gauge | `image`, `state` | Per kept companion image: nodes that `have` it, are `missing` it, or are `skipped`. One series per kept image and state. |
 | `angryduck_controller_companion_transfers_total` | counter | `result` | Companion images copied to nodes from peers: `success`, `failure`. |
+| `angryduck_controller_releases_total` | counter | `result`, `image_ready` | [Releases](#release-times) ended: `released` or `unfinished`. `image_ready`: `yes` (the image was on every new pod's node when it was scheduled), `no` (a pod had to wait), `unknown`. |
+| `angryduck_controller_release_pods_total` | counter | `image_ready` | New pods of those releases, by whether the image was on their node when they were scheduled. Counted when the release ends. |
+| `angryduck_controller_release_seconds` | histogram | `stage`, `image_ready` | How long finished releases took, by `stage`: `total`, `before_deploy`, `rollout`, `image_wait` (part of the rollout). Buckets from 5 s to 24 h. |
 
 <a id="spread"></a>Spread. Series labeled `image` or `node` exist only while
 that image is being spread and drop when it ends, so their number follows
@@ -415,6 +425,9 @@ a scrape (a scrape that failed, ran late, or a Prometheus restart) is lost.
 | `angryduck_controller_image_received_bytes` | `image`, `node`, `path` | Bytes the node received for it: `registry`, `peer`, `image`, `propagate`, `rescue`. Set when the node got it, or when its spread ended without it. |
 | `angryduck_controller_image_transfer_seconds` | `image`, `node`, `path` | Seconds spent receiving it, summed over transfers. |
 | `angryduck_controller_image_retention_timestamp_seconds` | `image`, `node`, `event` | When something happened to its [retention copy](image-cleanup.md#retention-copies): `unused` (went unused in the cluster; no node), `kept`, `copied`, `used` (runs again), `lost`, `gone` (no node holds it; no node), `expired`. |
+| `angryduck_controller_pod_image_pull_seconds` | `image`, `node`, `component_namespace`, `component_kind`, `component` | How long a pod's latest pull of it took ([below](#pod-image-pulls)). |
+| `angryduck_controller_release_stage_seconds` | `component_namespace`, `component_kind`, `component`, `image`, `stage` | How long each stage of a component's finished [release](#release-times) of it took. |
+| `angryduck_controller_release_finished_timestamp_seconds` | `component_namespace`, `component_kind`, `component`, `image`, `result`, `image_ready` | When a component's release of it ended. |
 | `angryduck_worker_image_pull_seconds` | `node`, `image`, `result` | A seed pull of it from the registry. |
 | `angryduck_worker_image_repair_seconds` | `node`, `image`, `result` | A repair of it: `repaired`, `failed`. |
 | `angryduck_worker_image_repair_timestamp_seconds` | `node`, `image`, `result` | When that repair ended. |
@@ -433,6 +446,66 @@ a scrape (a scrape that failed, ran late, or a Prometheus restart) is lost.
 | `propagate` | The whole image from a peer, in a whole-image propagation. |
 | `rescue` | Fetched from a peer after its pull got stuck. |
 | `kubelet` | It got the image without Angry Duck, during the spread. |
+
+<a id="pod-image-pulls"></a>
+**Pod image pulls.** kubelet's own `kubelet_image_pull_duration_seconds` says how
+long pulls took per node, not whose they were.
+`angryduck_controller_pod_image_pull_seconds` says it per image, node and
+component: the time from a pod's `Pulling` event to its `Pulled` event, waiting
+for other pulls on the node included. The controller watches the `Pulled`
+events and takes the duration kubelet writes in them (`... in 1.2s (3.4s
+including waiting)`: the second one), which is that same time to the
+millisecond; the events' own timestamps are whole seconds.
+
+- An image already on the node is no pull and leaves nothing. A component
+  missing here started with its images in place, which is what preheating is for.
+- `component_kind` and `component` are what the pod belongs to: the Deployment
+  rather than its ReplicaSet, the CronJob rather than its Job. A bare pod has
+  kind `Pod` and no component; a pod deleted before the controller could look
+  it up has kind `unknown`. There is no pod label.
+- Two pods of one component pulling the same image on the same node within
+  the TTL share one series: the later one stays.
+- Failed pulls aren't here: see *Stuck Pulls*. Neither are pulls that ended
+  while the controller was down.
+- It needs `list` and `watch` on events; without them the controller logs a
+  warning and tries again every 10 minutes. `POD_PULL_METRICS_ENABLED=false`
+  turns it off.
+
+<a id="release-times"></a>
+**Release times.** A release is a component (Deployment, StatefulSet or
+DaemonSet) starting to run an image CI just pushed:
+
+```text
+preheat webhook        first new pod created            last new pod Ready
+      |---- before_deploy ----|------------ rollout ------------|
+                                  |-- image_wait --|
+      |------------------------- total --------------------------|
+```
+
+`image_wait` is the time during the rollout when at least one new pod was on a
+node that didn't have the image yet: the part Angry Duck exists to remove. The
+rest of the rollout is app startup, probes and the rollout strategy, and the
+time before the deploy belongs to pipelines and people. Comparing the rollouts
+with `image_ready="yes"` and `"no"` shows what having the image early is worth
+on your own cluster, though the two groups may hold different apps.
+
+- **Counted once** per push and component. Scaling, restarts, node moves and
+  config-only rollouts of the same image aren't releases. A tag pushed again
+  counts only for a new version of the component.
+- **Not counted:** rollbacks (nothing was pushed), Jobs and CronJobs, Argo
+  Rollouts, images referenced by digest, a deploy that started before the
+  webhook was called, and releases going on while the controller restarted.
+- **`unfinished`:** a newer rollout replaced it, it wasn't done
+  `RELEASE_WINDOW_S` after it started (a crash loop, a paused canary), or the
+  component was deleted.
+- **Two pushed images in one pod** are one release, timed from the later push.
+- The clock starts at the webhook: the CI build before it isn't included.
+- Kubernetes keeps pod times in whole seconds, so a stage can be off by one.
+- Image waits come from the nodes' reports. A node reports an image a moment
+  after it has it, so a very short wait may be a report on its way.
+- It needs `get` on Deployments, StatefulSets and DaemonSets; without it the
+  controller logs a warning and counts no release. `RELEASES_ENABLED=false`
+  turns it off.
 
 One more gauge is about the future rather than the past:
 `angryduck_worker_gc_image_removal_seconds{node, image, tier}` lists the unused

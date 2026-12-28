@@ -85,20 +85,29 @@ its own DaemonSet, used on shutdown to tell an uninstall from a rollout.
   a pull's included; containerd's digest check at commit still rejects
   anything altered there. Remove the mount (or set `DIRECT_WRITES=false`)
   to write through containerd's API only.
-- **`/report`, `/pull` and `/pull/cancel` require the shared token** when one
-  is configured (`AUTH_MODE`, see [Configuration](configuration.md)).
+- **`/report`, `/pull` and `/pull/cancel` require the shared token**
+  (`AUTH_MODE`, see [Configuration](configuration.md)).
   `/report` matters most: the address a worker reports is where rescue and
   propagation send the token, so an unauthenticated report could collect it.
-  Without a token these endpoints are open, and rescue, propagation and the
+  Without a token these endpoints refuse everyone, and rescue, propagation and the
   mirror stay off.
 - **The webhook requires CI's own bearer token** (`angryduck-webhook-token`),
   separate from the shared token so a leaked CI variable can't talk to
-  workers. Without the Secret it is unauthenticated and the controller logs a
-  warning at startup. An IP allowlist on the ingress is a good extra layer.
+  workers. Without the Secret it refuses every request and the controller
+  logs a warning at startup. An IP allowlist on the gateway or ingress is a good extra layer.
+- **Rescue doesn't check pull secrets.** A pod whose registry access was
+  denied still gets the image when another node has it, so an expired secret
+  doesn't stop it. It also means whoever can create pods can get any image
+  the cluster's nodes hold.
+- **Input is bounded and checked.** Request bodies have a size limit, and
+  headers a time limit (`HTTP_HEADER_TIMEOUT_S`). An image reference that
+  can't be valid is refused by the webhook (`400`) and never becomes a
+  registry URL or a path under `certs.d`. Digests a registry sends must be
+  whole sha256 digests.
 - **`/status`, `/metrics` and `/healthz` are open** on both components.
   `/status` lists every node, its images and what is moving where. Keep the
-  controller's Service inside the cluster: the Helm chart's ingress and the
-  example ingress expose only the webhook path, matched exactly.
+  controller's Service inside the cluster: the `HTTPRoute` and the
+  optional ingress expose only the webhook path, matched exactly.
 - **On the node's network** (the default), port `18081` is open on the
   node's address to anything that can reach the node, and pod
   NetworkPolicy doesn't cover it. Everything on it except `/healthz`,
@@ -115,7 +124,9 @@ its own DaemonSet, used on shutdown to tell an uninstall from a rollout.
 - **The mirror answers only containerd.** containerd sends a random per-pod
   token from `hosts.toml` (mode `0600`, root-only); any other pod gets `401`.
   The shared token doesn't open it. Peer fetches between mirrors go over the
-  token-protected worker port.
+  token-protected worker port. containerd is pointed at the mirror only
+  while the mirror holds its port: if another process has it, the worker
+  removes its `hosts.toml` files and pulls go straight to the registry.
 - **containerd verifies blobs**, so a peer can't substitute content for a
   digest. Snapshots can't be verified by digest; see
   [Transfers](transfers.md#integrity).
@@ -130,8 +141,14 @@ its own DaemonSet, used on shutdown to tell an uninstall from a rollout.
 
 ## Kubernetes permissions
 
-- **Controller**: can list and watch pods cluster-wide, to find stuck pulls,
-  and nothing else. It mounts the registry pull secret to read manifests.
+- **Controller**: can list and watch pods cluster-wide, to find stuck pulls
+  and follow rollouts; list and watch events, to read how long pods' image
+  pulls took; and `get` Deployments, StatefulSets and DaemonSets, to know when
+  a rollout is done. Nothing else, and it can change none of them.
+  Event messages can name things about any workload; the controller asks only
+  for kubelet's `Pulled` events on pods. With `POD_PULL_METRICS_ENABLED=false`
+  you can drop `events` from the ClusterRole, and with
+  `RELEASES_ENABLED=false` the `apps` rule. It mounts the registry pull secret to read manifests.
 - **Worker**: `get` on its own DaemonSet and nothing else, used on shutdown
   to tell an uninstall from a rollout. It writes `hosts.toml` files under
   containerd's config directory and deletes images on its node.
@@ -148,9 +165,9 @@ its own DaemonSet, used on shutdown to tell an uninstall from a rollout.
 
 ## Hardening checklist
 
-- Let the chart generate both tokens, or create them yourself with at least
-  32 random characters. Never run without the shared token in production.
-- Restrict the webhook ingress to your CI runners' addresses.
+- Create both token Secrets (the chart doesn't), each with at least 32
+  random characters. Never run without them in production.
+- Restrict the webhook route to your CI runners' addresses.
 - Allow port `18081` only from the nodes and Prometheus: a host firewall or
   CNI host policy on the node's network, a NetworkPolicy on the pod network.
 - Use a CNI that encrypts traffic between nodes if the network isn't trusted.

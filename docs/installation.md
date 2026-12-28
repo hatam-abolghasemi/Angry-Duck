@@ -36,11 +36,11 @@ and adapt them to your cluster.
 ### 1. Get the images
 
 Every release publishes both images to GitHub Container Registry, tagged with
-the version (`1.15.1`) and `latest`:
+the version (`1.16.0`) and `latest`:
 
 ```text
-ghcr.io/hatam-abolghasemi/angry-duck-controller:1.15.1
-ghcr.io/hatam-abolghasemi/angry-duck-worker:1.15.1
+ghcr.io/hatam-abolghasemi/angry-duck-controller:1.16.0
+ghcr.io/hatam-abolghasemi/angry-duck-worker:1.16.0
 ```
 
 They are public, so kubelet needs no `imagePullSecrets` for them. If you
@@ -52,10 +52,10 @@ To build and push your own instead:
 ```bash
 cd app
 REGISTRY=registry.example.com/angryduck
-docker build -t $REGISTRY/angry-duck-controller:1.15.1 -f Dockerfile.controller .
-docker build -t $REGISTRY/angry-duck-worker:1.15.1 -f Dockerfile.worker .
-docker push $REGISTRY/angry-duck-controller:1.15.1
-docker push $REGISTRY/angry-duck-worker:1.15.1
+docker build -t $REGISTRY/angry-duck-controller:1.16.0 -f Dockerfile.controller .
+docker build -t $REGISTRY/angry-duck-worker:1.16.0 -f Dockerfile.worker .
+docker push $REGISTRY/angry-duck-controller:1.16.0
+docker push $REGISTRY/angry-duck-worker:1.16.0
 ```
 
 Set the `image:` fields in `deployment-controller.yaml` and
@@ -66,8 +66,8 @@ Set the `image:` fields in `deployment-controller.yaml` and
 | Secret | Used by | Holds |
 |---|---|---|
 | `registry-pull` | both, mounted as a file | Credentials for seed pulls and manifest reads (`REGISTRY_CREDENTIALS_PATH`). Optional if every image you push is public. |
-| `angryduck-rescue-token` | both, mounted as a file | The shared token. Without it, rescue, propagation and the mirror stay off. |
-| `angryduck-webhook-token` | controller, mounted as a file | CI's token for the webhook. Without it, the webhook is unauthenticated. |
+| `angryduck-rescue-token` | both, mounted as a file | The shared token. Required: without it the controller refuses the workers' reports, and nothing works. |
+| `angryduck-webhook-token` | controller, mounted as a file | CI's token for the webhook. Required: without it the webhook answers `401`. |
 
 ```bash
 kubectl apply -f k8s/namespace.yaml
@@ -81,6 +81,9 @@ kubectl -n angryduck create secret generic angryduck-rescue-token \
 kubectl -n angryduck create secret generic angryduck-webhook-token \
   --from-literal=token=$(openssl rand -hex 32)
 ```
+
+Both tokens are read once at startup. If you create a Secret after the pods,
+restart them.
 
 To cover several private registries, create `registry-pull` from a
 dockerconfigjson file listing all of them; see
@@ -123,10 +126,14 @@ rescuer and propagator starting without warnings.
 
 ### 6. Expose the webhook
 
-Set the host and ingress class in `ingress-controller-webhook.yaml`. The
-ingress exposes only `/webhook/preheat`. Store the `angryduck-webhook-token` value as a
+`httproute-controller-webhook.yaml` is a Gateway API `HTTPRoute`: set the
+hostname, and the name, namespace and listener (`sectionName`) of your Gateway.
+Without the Gateway API CRDs, delete it and use
+`k8s/optional/ingress-controller-webhook.yaml` instead: set its host and
+ingress class, then apply it by name (`kubectl apply -f k8s/` skips that
+directory). Both expose only `/webhook/preheat`. Store the `angryduck-webhook-token` value as a
 masked CI variable, `ANGRYDUCK_WEBHOOK_TOKEN`, and send it as a bearer token.
-Restricting the ingress to your CI runners as well is a good idea; see
+Restricting the route to your CI runners as well is a good idea; see
 [Security](security.md).
 
 ## Integrate with CI

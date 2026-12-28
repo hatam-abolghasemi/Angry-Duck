@@ -43,6 +43,7 @@ utilization math.
 
 | Symptom | Likely cause |
 |---|---|
+| Webhook returns `401` | CI sent no token or a wrong one, or the `angryduck-webhook-token` Secret was missing when the controller started: create it, then restart the controller. |
 | Webhook returns `503` | No fresh workers. Check worker logs, `SELF_ADDRESS`, `NODE_EXPORTER_URL` and that the controller can reach port `18081`. |
 | `angryduck_controller_seed_rankings_total` shows `repo` or `utilization` | The controller can't read the manifest. Add the registry to the `REGISTRY_CREDENTIALS_PATH` file. |
 | Rescue or propagation never starts | The shared token is missing or shorter than 32 characters, or the controller can't list pods. The controller logs a warning at startup. |
@@ -209,18 +210,18 @@ network); find a healthy one with
 Run this on the stuck node:
 
 ```bash
-IMG=ghcr.io/hatam-abolghasemi/angry-duck-worker:1.15.1
+IMG=ghcr.io/hatam-abolghasemi/angry-duck-worker:1.16.0
 SRC=<healthy-worker-pod-ip>:18081
 TOKEN=<token from the angryduck-rescue-token secret>
 
 # What the image consists of, and what this node already has
-curl -sSf -H "Authorization: Bearer ${ANGRYDUCK_WEBHOOK_TOKEN}" \
+curl -sSf -H "Authorization: Bearer $TOKEN" \
   -d "{\"image\":\"$IMG\",\"platform\":\"linux/amd64\"}" http://$SRC/blobs/plan > /tmp/plan.json
 sudo ctr -n k8s.io content ls -q > /tmp/have.txt
 MISSING=$(jq -c --rawfile have /tmp/have.txt '[.blobs[].digest] - ($have | split("\n"))' /tmp/plan.json)
 
 # Fetch only the missing blobs and import them
-curl -sSf -H "Authorization: Bearer ${ANGRYDUCK_WEBHOOK_TOKEN}" \
+curl -sSf -H "Authorization: Bearer $TOKEN" \
   -d "{\"image\":\"$IMG\",\"platform\":\"linux/amd64\",\"digests\":$MISSING}" http://$SRC/blobs/export \
   | sudo ctr -n k8s.io images import --platform linux/amd64 /dev/stdin
 ```

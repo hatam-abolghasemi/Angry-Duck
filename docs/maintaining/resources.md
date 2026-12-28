@@ -36,9 +36,41 @@ on a 21-node cluster, unless noted.
 | Preheat attribution metric | Every `PREHEAT_ATTRIBUTION_INTERVAL_S` (5 min), but it lists running containers only within `PREHEAT_ATTRIBUTION_RETENTION_S` after a preheat; otherwise it checks an in-memory map and returns | A sample for a dashboard; on an idle node it makes no call |
 | Closing idle connections | `IDLE_CONN_TIMEOUT_S` after a connection's last request, only while one is open | Time is the event: a deadline per connection, kept by Go's HTTP stack. A safety net behind closing them when their work ends |
 | Process memory metric | When Prometheus scrapes | Event-driven |
-| Returning freed heap to the OS | A few seconds after each burst of work (every loop and request ends with it, probes and scrapes excepted) | Event-driven |
+| Returning freed heap to the OS | A few seconds after each burst of work (every loop and request ends with it; probes, scrapes and, on the controller, heartbeats excepted), and at most a minute after it when work never pauses | Event-driven |
 
 Idle cost measured before these changes (1.14.2, 15 minutes, 21 workers):
 69.7 CPU-seconds and 1,985 containerd calls in all, and 54 MB allocated per
 worker in 20 minutes, a quarter of it by full content listings on timers.
 The 1.14.3 numbers replace these once measured.
+
+## Release times, on the controller
+
+| What | Size | Why |
+|---|---|---|
+| Pushes remembered | About 450 bytes each (measured), for `RELEASE_WINDOW_S` | A rollout may start hours after its push. One timer each: time is the event |
+| A release going on | One watch (a connection to the API server and its goroutines) and the pods of the new version; 0 between releases | The Pending watch no longer sees a pod once it runs. Limited to that version's pods, closed when the release ends, at most `RELEASE_MAX_WATCHES` |
+| Workload reads | One `get` each time all the new pods so far are Ready | Says how many pods the rollout needs |
+| Histogram | 216 series, whatever the cluster's size | 4 stages, 3 `image_ready` values |
+
+Workers do nothing for it.
+
+## Reports, on the controller
+
+A worker's heartbeat is about 300 bytes. A report with the node's lists (its
+images or what its containers use changed, or the controller restarted) is
+tens to hundreds of KiB, and a whole fleet sends one at once. Two are read at a
+time, and heap they leave goes back to the OS. Heartbeats don't count as work:
+at 107 nodes one arrives every 0.14 s, and until 1.16.0 that put the hand-back
+off forever.
+
+Measured with the real controller and 107 simulated workers (200 images, 2,500
+layers each), memory held (`rss_anon`):
+
+| | 1.15.1 | 1.16.0 |
+|---|---|---|
+| Every worker reports everything (controller restart), peak | 68 MiB | 35-42 MiB |
+| Quiet | 16 MiB | 14-16 MiB |
+| After an image landed on every node, for as long as it is quiet | 24-26 MiB | 14-16 MiB |
+| Containers starting and stopping (4 full reports a second) | 19-23 MiB | 16-17 MiB |
+
+CPU stayed the same: about 0.35% of a core when quiet.

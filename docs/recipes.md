@@ -138,7 +138,7 @@ webhook when you're ready, and preheat and spreading start working.
 
 ## CI runners inside the cluster
 
-Skip the ingress and call the Service directly:
+Skip the gateway and call the Service directly:
 
 ```bash
 curl -fsS -m 10 -X POST http://angryduck-controller.angryduck.svc:8080/webhook/preheat \

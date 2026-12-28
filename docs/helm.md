@@ -13,7 +13,7 @@ references `registry-pull`, `angryduck-rescue-token` and
 `angryduck-webhook-token` but doesn't create them.
 
 ```bash
-helm upgrade --install angryduck oci://ghcr.io/hatam-abolghasemi/charts/angryduck --version 1.15.1 \
+helm upgrade --install angryduck oci://ghcr.io/hatam-abolghasemi/charts/angryduck --version 1.16.0 \
   --namespace angryduck --create-namespace \
   -f my-values.yaml
 ```
@@ -40,12 +40,10 @@ worker:
 registryCredentials:
   secretName: gitlab-registry-pull
 
-ingress:
-  className: ingress-nginx
-  annotations:
-    nginx.ingress.kubernetes.io/use-regex: "true"
-    nginx.ingress.kubernetes.io/rewrite-target: /webhook/preheat
-  host: api-stg.example.com
+gateway:
+  name: public
+  namespace: gateway-system
+  hostname: api-stg.example.com
   path: /angryduck/webhook/preheat
 
 config:
@@ -74,7 +72,13 @@ Install into `angryduck`, as the manifests do. In another namespace, set
 | `worker.streamUnpack.enabled` | `false` | Unpack layers while their blobs arrive. Adds seven capabilities, `CAP_SYS_ADMIN` among them, and mounts containerd's overlayfs snapshots writable: read [Unpacking while blobs arrive](stream-unpack.md) first. |
 | `registryCredentials.secretName` | `registry-pull` | dockerconfigjson Secret for seed pulls and manifest reads. |
 | `registryCredentials.optional` | `true` | Start without the Secret. Set `false` to make a missing Secret block the pods. |
-| `ingress.enabled` | `true` | Expose the webhook. |
+| `gateway.enabled` | `true` | Expose the webhook with a Gateway API `HTTPRoute`. Needs the Gateway API CRDs and a Gateway; see [Exposing the webhook](#exposing-the-webhook). |
+| `gateway.name` | `gateway` | The Gateway the route attaches to. |
+| `gateway.namespace` | *(empty)* | The Gateway's namespace. Empty: the release's. |
+| `gateway.sectionName` | `https` | The Gateway's listener. Empty: every listener that accepts the route. |
+| `gateway.hostname` | `angryduck.example.com` | Empty: every hostname the listener accepts. |
+| `gateway.path` | `/webhook/preheat` | The only path exposed, matched exactly. Another path is rewritten to `/webhook/preheat` on the way (the Gateway must support `URLRewrite`). |
+| `ingress.enabled` | `false` | Expose the webhook with an Ingress. |
 | `ingress.className` | `nginx` | Ingress class. |
 | `ingress.annotations` | `{}` | Passed through. |
 | `ingress.host` | `angryduck.example.com` | |
@@ -85,6 +89,36 @@ Install into `angryduck`, as the manifests do. In another namespace, set
 | `config` | as in `k8s/configmap-env.yaml` | Settings for both binaries, as strings. See [Configuration](configuration.md). |
 
 Set `serviceMonitor.enabled: false` without the Prometheus Operator.
+
+## Exposing the webhook
+
+The chart creates an `HTTPRoute` by default. It doesn't create the Gateway: point
+`gateway.name`, `gateway.namespace` and `gateway.sectionName` at yours. A
+Gateway in another namespace has to allow routes from Angry Duck's
+(`allowedRoutes.namespaces` on the listener). Check that it took the route:
+
+```bash
+kubectl -n angryduck get httproute angryduck-webhook -o jsonpath='{.status.parents[*].conditions}'
+```
+
+`Accepted` and `ResolvedRefs` should be `True`. On a cluster without the
+Gateway API CRDs, Helm refuses the install or upgrade (`no matches for kind
+"HTTPRoute"`) and changes nothing.
+
+With an ingress controller instead:
+
+```yaml
+gateway:
+  enabled: false
+
+ingress:
+  enabled: true
+  className: nginx
+  host: angryduck.example.com
+```
+
+Both can be on at once, to move from one to the other. If CI runs inside the
+cluster, turn both off and [call the Service](recipes.md#ci-runners-inside-the-cluster).
 
 ## Upgrading
 

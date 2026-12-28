@@ -15,7 +15,7 @@ app/
     ├── registryclient/    manifest and config reads with registry auth challenges
     ├── registryauth/      dockerconfigjson credential lookup
     ├── imageref/          image reference parsing and normalization
-    ├── kube/              minimal in-cluster client (list pods, get the worker's DaemonSet)
+    ├── kube/              minimal in-cluster client (list and watch pods, watch events, get workloads and the worker's DaemonSet)
     ├── sharedtoken/       bearer token shared by controller and workers
     ├── metrics/           small Prometheus text-format registry
     ├── memlimit/          sets GOMEMLIMIT from the cgroup limit
@@ -145,7 +145,8 @@ helm template angryduck helm/angryduck -n angryduck
 ```
 
 The default render must match `k8s/` object for object, apart from the
-Namespace. Change both together: CI renders the chart and fails on any
+Namespace. `k8s/optional/` holds what the chart leaves off by default, and isn't
+compared. Change both together: CI renders the chart and fails on any
 difference. Keep `version` and `appVersion` in
 `helm/angryduck/Chart.yaml` equal to the release.
 

@@ -114,11 +114,15 @@ them, so there is nothing to clone or build:
 
 ```bash
 helm upgrade --install angryduck oci://ghcr.io/hatam-abolghasemi/charts/angryduck \
-  --version 1.15.1 --namespace angryduck --create-namespace \
-  --set ingress.host=angryduck.example.com
+  --version 1.16.0 --namespace angryduck --create-namespace \
+  --set gateway.name=my-gateway --set gateway.namespace=gateway-system \
+  --set gateway.hostname=angryduck.example.com
 ```
 
-See [Helm](docs/helm.md) for the values, or [Installation](docs/installation.md)
+The webhook is exposed with a Gateway API `HTTPRoute` on a Gateway you already
+run; with an ingress controller instead, set `gateway.enabled=false`,
+`ingress.enabled=true` and `ingress.host`. See [Helm](docs/helm.md) for the
+values, or [Installation](docs/installation.md)
 for plain manifests. Then call the webhook from CI after every push:
 
 ```bash
@@ -169,7 +173,7 @@ Feature guides: [Preheat](docs/preheat.md) ·
 
 ## Status
 
-The current version is **1.15.1**; see the [changelog](CHANGELOG.md) and the
+The current version is **1.16.0**; see the [changelog](CHANGELOG.md) and the
 [releases](https://github.com/hatam-abolghasemi/Angry-Duck/releases). It runs
 on the clusters it was built for, through hundreds of deploys a day. Angry
 Duck targets Linux nodes running containerd 1.6 or later.

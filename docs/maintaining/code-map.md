@@ -19,6 +19,8 @@ the parts that are on, and starts one goroutine per loop:
 | retainer | `internal/controller/retainer.go` | Picks the node that keeps each image's retention copy, labels it, re-picks when the copy is lost. |
 | companions | `internal/controller/companions.go` | Finds sidecar images of app pods and keeps them on every node. |
 | origin | `internal/controller/origin.go` | Asks each registry whether it still serves the images the nodes hold. |
+| pod pulls | `internal/controller/podpulls.go`, `internal/kube/events.go` | Follows kubelet's `Pulled` events and publishes how long each pod's image pull took, by component (`internal/kube/owner.go`). |
+| releases | `internal/controller/releases.go`, `internal/kube/workload.go` | Follows preheated images to the components that roll them out, and measures how long that took. |
 | server | `internal/controller/server.go` | HTTP: `/webhook/preheat`, `/report`, `/spread/done`, `/layers/holders`, `/status`, `/metrics`, `/healthz`. See [API](../api.md). |
 
 Shared state:
@@ -89,7 +91,7 @@ Underneath:
 | `metrics` | A small Prometheus registry: counters, gauges, "recent" gauges for events, process memory. |
 | `memlimit` | GOMEMLIMIT from the cgroup, GOGC 50, freed heap and uncollected garbage handed back after bursts, the cgroup's page cache and file records handed back after stream unpacks (`reclaim.go`, `memory.reclaim`). |
 | `sharedtoken` | The bearer token between controller and workers. |
-| `kube` | The smallest Kubernetes client: pod list and watch, the worker's DaemonSet. |
+| `kube` | The smallest Kubernetes client: pod list and watch, event watch, what a pod belongs to, the worker's DaemonSet. |
 
 ## Feature switches
 
@@ -116,6 +118,8 @@ MIRROR_ENABLED                    mirror
 IMAGE_REPAIR_ENABLED              repair
 LAYER_INVENTORY_ENABLED           layer inventory reports
 INVENTORY_EVENTS_ENABLED          containerd events
+POD_PULL_METRICS_ENABLED          pod image pull times
+RELEASES_ENABLED                  release times
 ```
 
 ## Outside `app/`

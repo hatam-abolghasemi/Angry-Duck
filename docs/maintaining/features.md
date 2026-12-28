@@ -157,3 +157,45 @@ If both fail, the image stays, is reported, and is retried on the next pass.
   layer index.
 - **Tests:** `worker/reporter_*_test.go`, `layers*_test.go`,
   `controller/inventory_test.go`, `layers_report_test.go`.
+
+## Pod image pulls (`POD_PULL_METRICS_ENABLED`)
+
+- **Starts:** `kube/events.go` watches events with
+  `involvedObject.kind=Pod,reason=Pulled`, from now on: events from before the
+  controller started aren't replayed. A watch that ends resumes where it
+  stopped.
+- **Runs:** `controller/podpulls.go` reads the duration kubelet wrote in the
+  message ("including waiting": from `Pulling` to `Pulled`), looks the pod up
+  in the rescuer's watch of Pending pods, else with one API call, and names its
+  component (`kube/owner.go`).
+- **State:** none.
+- **Shows:** Impact tab, *Pod image pulls by component*; Image tab, *Pulls by
+  Pods*; `angryduck_controller_pod_image_pull_seconds`.
+- **Fails:** not allowed to watch events: a warning, and another try every 10
+  minutes. A message kubelet words differently one day is skipped: no series,
+  so check `parsePulled` first if the panels go empty after a Kubernetes
+  upgrade.
+- **Tests:** `controller/podpulls_test.go`, `kube/events_test.go`.
+
+## Release times (`RELEASES_ENABLED`)
+
+- **Starts:** an accepted preheat (`server.go`) is remembered for
+  `RELEASE_WINDOW_S`. The watch of Pending pods, shared with the rescuer when
+  rescue is on, hands every change to `controller/releases.go`; the first
+  Pending pod of a Deployment, StatefulSet or DaemonSet that has the image and
+  was created after the preheat starts a release.
+- **Runs:** one watch per release, only on the pods with that version's label
+  (`pod-template-hash`, `controller-revision-hash`: `Pod.Version`). Whenever
+  all of them are Ready, one `get` of the workload says how many it wants
+  (`kube/workload.go`). Whether the image was there comes from the nodes'
+  reports, asked at the moment the pod is scheduled.
+- **Ends:** as many pods Ready as wanted: `released`, at the last pod's own
+  Ready time. A newer rollout, a deleted workload or `RELEASE_WINDOW_S`:
+  `unfinished`. A pod older than the preheat: not a release, not counted.
+- **State:** in memory. A restarted controller forgets the pushes it saw and
+  the releases going on, and counts neither.
+- **Shows:** Releases tab; `angryduck_controller_release*`; `releases` in
+  `/status`; a log line at the start and the end of each.
+- **Fails:** not allowed to `get` the workload: a warning per release, and
+  nothing is counted.
+- **Tests:** `controller/releases_test.go`, `kube/workload_test.go`.
