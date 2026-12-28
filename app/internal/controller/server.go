@@ -1,13 +1,16 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"angryduck/internal/imageref"
 	"angryduck/internal/logging"
+	"angryduck/internal/memlimit"
 	"angryduck/internal/metrics"
 	"angryduck/internal/model"
 	"angryduck/internal/sharedtoken"
@@ -22,10 +25,12 @@ type Server struct {
 	spreader   *Spreader   // nil when spreading is off
 	retainer   *Retainer   // nil when retention is off
 	companions *Companions // nil when companions are off
+	releases   *Releases   // nil when release times are off
 	tags       *tagLookup  // nil when mirror resolve is off
 	auth       *sharedtoken.Auth
 	webhook    *sharedtoken.Auth // CI's token for /webhook/preheat
 	mux        *http.ServeMux
+	reading    chan struct{} // held while reading a big report (see readReport)
 }
 
 // SetPropagator makes accepted preheats also start a propagation, and adds
@@ -49,11 +54,20 @@ func (s *Server) SetToken(token string) {
 }
 
 // SetWebhookToken makes /webhook/preheat require token. It is CI's own
-// token, separate from the shared one, so CI can't talk to workers.
-func (s *Server) SetWebhookToken(token string) { s.webhook.Token = token }
+// token, separate from the shared one, so CI can't talk to workers. With one
+// it is always enforced, whatever SetAuthMode says.
+func (s *Server) SetWebhookToken(token string) {
+	s.webhook.Token, s.webhook.Mode = token, sharedtoken.Enforce
+}
 
-// SetAuthMode sets what /report does with a request without the token.
-func (s *Server) SetAuthMode(m sharedtoken.Mode) { s.auth.Mode = m }
+// SetAuthMode sets what /report does with a request without the token, and
+// /webhook/preheat while it has no token of its own.
+func (s *Server) SetAuthMode(m sharedtoken.Mode) {
+	s.auth.Mode = m
+	if s.webhook.Token == "" {
+		s.webhook.Mode = m
+	}
+}
 
 func (s *Server) handleHolders(w http.ResponseWriter, r *http.Request) {
 	digest := r.URL.Query().Get("digest")
@@ -80,12 +94,17 @@ func (s *Server) SetRescuer(rs *Rescuer) { s.rescuer = rs }
 // tracker which repos CI preheats.
 func (s *Server) SetCompanions(c *Companions) { s.companions = c }
 
+// SetReleases times the releases of accepted preheats, and adds those going
+// on to /status.
+func (s *Server) SetReleases(t *Releases) { s.releases = t }
+
 // SetRetainer adds the retention copies to /status.
 func (s *Server) SetRetainer(rt *Retainer) { s.retainer = rt }
 
 // NewServer builds a Server with routes registered.
 func NewServer(registry *Registry, ranker *Ranker) *Server {
-	s := &Server{registry: registry, ranker: ranker, auth: &sharedtoken.Auth{}, webhook: &sharedtoken.Auth{}, mux: http.NewServeMux()}
+	s := &Server{registry: registry, ranker: ranker, auth: &sharedtoken.Auth{}, webhook: &sharedtoken.Auth{}, mux: http.NewServeMux(),
+		reading: make(chan struct{}, bigReports)}
 	// A preheat makes every node pull with the registry credentials, so
 	// whoever can reach the ingress could otherwise trigger it at will.
 	s.mux.HandleFunc("/webhook/preheat", s.webhook.Guard("/webhook/preheat", s.handlePreheat))
@@ -104,6 +123,14 @@ func (s *Server) Handler() http.Handler {
 	return s.mux
 }
 
+// Request bodies are bounded, so no caller can make the controller hold more
+// than this. A report carrying a node's whole layer listing is about 140
+// bytes per layer: maxReportBody has room for over 100,000 of them.
+const (
+	maxPreheatBody = 64 << 10
+	maxReportBody  = 16 << 20
+)
+
 // handlePreheat is called by the CI/CD pipeline right after `docker push`.
 // If no worker has reported recently, the controller has no reliable view
 // of disk state on any node, so it refuses the request outright rather than
@@ -114,7 +141,7 @@ func (s *Server) handlePreheat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req model.PreheatRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPreheatBody)).Decode(&req); err != nil {
 		http.Error(w, "invalid json body", http.StatusBadRequest)
 		return
 	}
@@ -135,6 +162,13 @@ func (s *Server) handlePreheat(w http.ResponseWriter, r *http.Request) {
 	if normalized != req.Image {
 		logging.Infof("angryduck-controller: normalized image reference %q to %q", req.Image, normalized)
 	}
+	if !imageref.Valid(normalized) {
+		writeJSON(w, http.StatusBadRequest, model.PreheatResponse{
+			Accepted: false,
+			Reason:   "invalid image reference",
+		})
+		return
+	}
 	req.Image = normalized
 	if s.companions != nil {
 		s.companions.NoteRepo(req.Image)
@@ -147,6 +181,10 @@ func (s *Server) handlePreheat(w http.ResponseWriter, r *http.Request) {
 			Reason:   "no fresh workers reporting; refusing to guess at disk state",
 		})
 		return
+	}
+
+	if s.releases != nil {
+		s.releases.Push(req.Image, time.Now())
 	}
 
 	if s.spreader != nil {
@@ -177,20 +215,65 @@ func (s *Server) seedWhole(image string) []string {
 	return ordered
 }
 
+// Reports carrying a node's lists take a few times their size to decode,
+// and a whole fleet sends them at once when the controller restarts or an
+// image lands on every node. A few are read at a time, in arrival order; the
+// others wait in their connections, holding nothing. bigReadTimeout frees the
+// place of a worker that stops sending.
+const (
+	bigReport  = 16 << 10
+	bigReports = 2
+)
+
+var bigReadTimeout = 10 * time.Second
+
+// readReport decodes the report in r's body.
+func (s *Server) readReport(w http.ResponseWriter, r *http.Request) (rep model.WorkerReport, err error) {
+	body := http.MaxBytesReader(w, r.Body, maxReportBody)
+	if r.ContentLength < 0 || r.ContentLength > bigReport {
+		select {
+		case s.reading <- struct{}{}:
+		case <-r.Context().Done():
+			return rep, r.Context().Err()
+		}
+		defer func() { <-s.reading }()
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(bigReadTimeout))
+		defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
+	}
+	// Read whole, into a buffer of its size: a json.Decoder grows one by
+	// doubling and leaves two to four times the report as garbage.
+	var buf bytes.Buffer
+	buf.Grow(int(max(0, min(r.ContentLength, maxReportBody))) + bytes.MinRead)
+	if _, err := buf.ReadFrom(body); err != nil {
+		return rep, err
+	}
+	return rep, json.Unmarshal(buf.Bytes(), &rep)
+}
+
 // handleReport ingests periodic disk-utilization reports from workers.
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var rep model.WorkerReport
-	if err := json.NewDecoder(r.Body).Decode(&rep); err != nil {
+	rep, err := s.readReport(w, r)
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			logging.Warnf("angryduck-controller: refused a report from %s: larger than %d bytes", r.RemoteAddr, tooBig.Limit)
+			http.Error(w, "report too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "invalid json body", http.StatusBadRequest)
 		return
 	}
 	if rep.NodeID == "" || rep.Address == "" {
 		http.Error(w, "node_id and address are required", http.StatusBadRequest)
 		return
+	}
+	if !rep.InventoryOmitted || rep.Layers != nil {
+		defer memlimit.Soon() // more than a heartbeat: its lists are garbage now
 	}
 	// Liveness is judged by when the report arrived, on the controller's
 	// clock: a worker whose node clock is off would otherwise look stale
@@ -224,6 +307,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.companions != nil {
 		status.Companions = s.companions.Status()
+	}
+	if s.releases != nil {
+		status.Releases = s.releases.Status()
 	}
 	writeJSON(w, http.StatusOK, status)
 }

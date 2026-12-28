@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"angryduck/internal/model"
+	"angryduck/internal/sharedtoken"
 )
 
 const testToken = "0123456789abcdef0123456789abcdef"
@@ -70,10 +71,14 @@ func TestWebhookRequiresToken(t *testing.T) {
 		srv.Handler().ServeHTTP(rec, req)
 		return rec.Code
 	}
-	if code := post(""); code == http.StatusUnauthorized {
-		t.Fatal("no webhook token configured: should stay open")
+	if code := post(""); code != http.StatusUnauthorized {
+		t.Fatalf("no webhook token configured: %d, want 401", code)
 	}
-	srv.SetWebhookToken(testToken)
+	srv.SetAuthMode(sharedtoken.Warn)
+	if code := post(""); code == http.StatusUnauthorized {
+		t.Fatal("no webhook token configured, AUTH_MODE=warn: should be open")
+	}
+	srv.SetWebhookToken(testToken) // enforced even under warn
 	if code := post(""); code != http.StatusUnauthorized {
 		t.Fatalf("missing token: %d, want 401", code)
 	}

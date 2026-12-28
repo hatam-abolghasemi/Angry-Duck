@@ -16,7 +16,7 @@ func resolveWith(vals map[string]bool) Flags {
 
 func TestDefaultsAllOnButStreamUnpack(t *testing.T) {
 	f := resolveWith(nil)
-	if !(f.GC && f.GCRetention && f.Companion && f.Spread && f.SpreadStream && f.SpreadResume && f.SpreadBottomUp && f.SpreadUnpack && f.SpreadUnpackParallel && f.Propagate && f.Rescue && f.Mirror && f.MirrorResolve && f.Repair && f.LayerInventory && f.InventoryEvents) {
+	if !(f.GC && f.GCRetention && f.Companion && f.Spread && f.SpreadStream && f.SpreadResume && f.SpreadBottomUp && f.SpreadUnpack && f.SpreadUnpackParallel && f.Propagate && f.Rescue && f.Mirror && f.MirrorResolve && f.Repair && f.LayerInventory && f.InventoryEvents && f.PodPullMetrics && f.Releases) {
 		t.Fatalf("every feature is on by default, got %s", f)
 	}
 	if f.SpreadUnpackStream {
@@ -95,7 +95,7 @@ func flagOn(f, probe Flags) bool {
 		(probe.SpreadStream && f.SpreadStream) || (probe.SpreadResume && f.SpreadResume) || (probe.SpreadBottomUp && f.SpreadBottomUp) || (probe.SpreadUnpack && f.SpreadUnpack) ||
 		(probe.SpreadUnpackStream && f.SpreadUnpackStream) || (probe.SpreadUnpackParallel && f.SpreadUnpackParallel) || (probe.Propagate && f.Propagate) || (probe.Rescue && f.Rescue) ||
 		(probe.Mirror && f.Mirror) || (probe.MirrorResolve && f.MirrorResolve) || (probe.Repair && f.Repair) || (probe.LayerInventory && f.LayerInventory) ||
-		(probe.InventoryEvents && f.InventoryEvents)
+		(probe.InventoryEvents && f.InventoryEvents) || (probe.PodPullMetrics && f.PodPullMetrics) || (probe.Releases && f.Releases)
 }
 
 func childOf(env, parent string) bool {

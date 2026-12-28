@@ -13,6 +13,7 @@ import (
 
 	"angryduck/internal/model"
 	"angryduck/internal/registryclient"
+	"angryduck/internal/sharedtoken"
 )
 
 // flakyResolver fails the first fails reads of each image with err, then
@@ -159,6 +160,7 @@ func TestPreheatAnswersWithoutWaitingOnTheRegistry(t *testing.T) {
 	s.resolver = r
 	s.cfg.StartDeadline = time.Minute
 	srv := NewServer(reg, NewRanker(reg, 1, time.Hour, nil, false, false))
+	srv.SetAuthMode(sharedtoken.Warn)
 	srv.SetSpreader(s)
 	done := make(chan *httptest.ResponseRecorder)
 	go func() {

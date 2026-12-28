@@ -1,5 +1,6 @@
 // Package kube is the smallest Kubernetes API client Angry Duck needs:
-// the controller lists and watches pods with a field selector, and a worker checks on
+// the controller lists and watches pods and watches events with a field
+// selector, and a worker checks on
 // shutdown whether its DaemonSet is being deleted. It is written
 // against net/http directly to keep Angry Duck free of client-go.
 package kube
@@ -12,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -59,12 +61,22 @@ func New(baseURL, tokenPath string, hc *http.Client) *Client {
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), tokenPath: tokenPath, http: hc}
 }
 
-// Pod is the part of a pod object the rescuer reads.
+// Pod is the part of a pod object the controller reads.
 type Pod struct {
 	Metadata struct {
-		Namespace       string `json:"namespace"`
-		Name            string `json:"name"`
-		ResourceVersion string `json:"resourceVersion"`
+		Namespace         string     `json:"namespace"`
+		Name              string     `json:"name"`
+		ResourceVersion   string     `json:"resourceVersion"`
+		CreationTimestamp time.Time  `json:"creationTimestamp"`
+		DeletionTimestamp *time.Time `json:"deletionTimestamp"`
+		// Labels keeps only those Component and Version need, not every
+		// pod's full set.
+		Labels struct {
+			TemplateHash        string `json:"pod-template-hash"`
+			RolloutTemplateHash string `json:"rollouts-pod-template-hash"`
+			RevisionHash        string `json:"controller-revision-hash"`
+		} `json:"labels"`
+		OwnerReferences []OwnerReference `json:"ownerReferences"`
 	} `json:"metadata"`
 	Spec struct {
 		NodeName       string      `json:"nodeName"`
@@ -72,9 +84,28 @@ type Pod struct {
 		InitContainers []Container `json:"initContainers"`
 	} `json:"spec"`
 	Status struct {
+		Phase                 string            `json:"phase"`
+		Conditions            []PodCondition    `json:"conditions"`
 		ContainerStatuses     []ContainerStatus `json:"containerStatuses"`
 		InitContainerStatuses []ContainerStatus `json:"initContainerStatuses"`
 	} `json:"status"`
+}
+
+// PodCondition is one of a pod's conditions.
+type PodCondition struct {
+	Type               string    `json:"type"`
+	Status             string    `json:"status"`
+	LastTransitionTime time.Time `json:"lastTransitionTime"`
+}
+
+// Ready reports whether the pod is Ready, and since when.
+func (p *Pod) Ready() (since time.Time, ok bool) {
+	for _, c := range p.Status.Conditions {
+		if c.Type == "Ready" {
+			return c.LastTransitionTime, c.Status == "True"
+		}
+	}
+	return time.Time{}, false
 }
 
 // Container is the part of a container spec the rescuer reads.
@@ -110,24 +141,27 @@ type podList struct {
 // ListPods lists pods in every namespace matching fieldSelector, following
 // pagination.
 func (c *Client) ListPods(ctx context.Context, fieldSelector string) ([]Pod, error) {
-	pods, _, err := c.listPods(ctx, fieldSelector)
+	pods, _, err := c.listPods(ctx, podsPath, url.Values{"fieldSelector": {fieldSelector}})
 	return pods, err
 }
 
-// listPods also returns the list's resourceVersion, where a watch resumes.
+// podsPath is every namespace's pods.
+const podsPath = "/api/v1/pods"
+
+// listPods lists the pods on path matching selector (fieldSelector,
+// labelSelector). It also returns the list's resourceVersion, where a watch resumes.
 // Every page of a paginated list is served at the first page's version.
-func (c *Client) listPods(ctx context.Context, fieldSelector string) ([]Pod, string, error) {
+func (c *Client) listPods(ctx context.Context, path string, selector url.Values) ([]Pod, string, error) {
 	var all []Pod
 	cont, rv := "", ""
 	for {
-		q := url.Values{}
-		q.Set("fieldSelector", fieldSelector)
+		q := maps.Clone(selector)
 		q.Set("limit", "500")
 		if cont != "" {
 			q.Set("continue", cont)
 		}
 		var page podList
-		if err := c.get(ctx, "/api/v1/pods?"+q.Encode(), &page); err != nil {
+		if err := c.get(ctx, path+"?"+q.Encode(), &page); err != nil {
 			return nil, "", err
 		}
 		if rv == "" {

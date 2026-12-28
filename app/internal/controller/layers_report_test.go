@@ -14,11 +14,13 @@ import (
 
 	"angryduck/internal/layerindex"
 	"angryduck/internal/model"
+	"angryduck/internal/sharedtoken"
 )
 
 func TestReportCarriesLayerSyncAndAck(t *testing.T) {
 	reg := NewRegistry(time.Minute, time.Minute)
 	srv := NewServer(reg, NewRanker(reg, 1, time.Hour, nil, false, false))
+	srv.SetAuthMode(sharedtoken.Warn)
 	post := func(rep model.WorkerReport) model.ReportAck {
 		body, _ := json.Marshal(rep)
 		rec := httptest.NewRecorder()

@@ -23,6 +23,8 @@
 //	IMAGE_REPAIR_ENABLED        in-place repair of broken images
 //	LAYER_INVENTORY_ENABLED     layer inventory reports
 //	INVENTORY_EVENTS_ENABLED    following containerd's events
+//	POD_PULL_METRICS_ENABLED    how long pods' image pulls took, from kubelet's events
+//	RELEASES_ENABLED            how long releases took, from the preheat to the last new pod Ready
 //
 // A feature that is off starts nothing: no goroutine, no timer, no
 // endpoint, no metric series of its own.
@@ -58,6 +60,8 @@ type Flags struct {
 	Repair               bool
 	LayerInventory       bool
 	InventoryEvents      bool
+	PodPullMetrics       bool
+	Releases             bool
 
 	// Notes says which features are off only because a parent is, one
 	// line each, for the startup log.
@@ -90,6 +94,8 @@ var tree = []switchDef{
 	{"IMAGE_REPAIR_ENABLED", true, "", func(f *Flags, v bool) { f.Repair = v }},
 	{"LAYER_INVENTORY_ENABLED", true, "", func(f *Flags, v bool) { f.LayerInventory = v }},
 	{"INVENTORY_EVENTS_ENABLED", true, "", func(f *Flags, v bool) { f.InventoryEvents = v }},
+	{"POD_PULL_METRICS_ENABLED", true, "", func(f *Flags, v bool) { f.PodPullMetrics = v }},
+	{"RELEASES_ENABLED", true, "", func(f *Flags, v bool) { f.Releases = v }},
 }
 
 // Load reads every switch from the environment and resolves the tree.
@@ -114,6 +120,6 @@ func resolve(get func(key string, def bool) bool) Flags {
 
 // String lists every switch as resolved, for the startup log.
 func (f Flags) String() string {
-	return fmt.Sprintf("gc=%t gc_retention=%t companion=%t spread=%t spread_stream=%t spread_resume=%t spread_bottom_up=%t spread_unpack=%t spread_unpack_stream=%t spread_unpack_parallel=%t propagate=%t rescue=%t mirror=%t mirror_resolve=%t repair=%t layer_inventory=%t inventory_events=%t",
-		f.GC, f.GCRetention, f.Companion, f.Spread, f.SpreadStream, f.SpreadResume, f.SpreadBottomUp, f.SpreadUnpack, f.SpreadUnpackStream, f.SpreadUnpackParallel, f.Propagate, f.Rescue, f.Mirror, f.MirrorResolve, f.Repair, f.LayerInventory, f.InventoryEvents)
+	return fmt.Sprintf("gc=%t gc_retention=%t companion=%t spread=%t spread_stream=%t spread_resume=%t spread_bottom_up=%t spread_unpack=%t spread_unpack_stream=%t spread_unpack_parallel=%t propagate=%t rescue=%t mirror=%t mirror_resolve=%t repair=%t layer_inventory=%t inventory_events=%t pod_pull_metrics=%t releases=%t",
+		f.GC, f.GCRetention, f.Companion, f.Spread, f.SpreadStream, f.SpreadResume, f.SpreadBottomUp, f.SpreadUnpack, f.SpreadUnpackStream, f.SpreadUnpackParallel, f.Propagate, f.Rescue, f.Mirror, f.MirrorResolve, f.Repair, f.LayerInventory, f.InventoryEvents, f.PodPullMetrics, f.Releases)
 }

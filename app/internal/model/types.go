@@ -235,6 +235,19 @@ type ControllerStatus struct {
 	Spreads      []SpreadStatus      `json:"spreads,omitempty"`
 	Companions   []CompanionStatus   `json:"companions,omitempty"`
 	Retention    []RetentionStatus   `json:"retention,omitempty"`
+	Releases     []ReleaseStatus     `json:"releases,omitempty"`
+}
+
+// ReleaseStatus is one component rolling out an image CI just pushed.
+type ReleaseStatus struct {
+	Namespace   string    `json:"namespace"`
+	Kind        string    `json:"kind"` // Deployment, StatefulSet or DaemonSet
+	Name        string    `json:"name"`
+	Image       string    `json:"image"`
+	PushedAt    time.Time `json:"pushed_at"`
+	StartedAt   time.Time `json:"started_at"`   // its first new pod was created
+	Pods        int       `json:"pods"`         // new pods seen so far
+	PodsWaiting int       `json:"pods_waiting"` // of them, waiting for the image now
 }
 
 // PropagationStatus is the propagator's view of one image being spread.

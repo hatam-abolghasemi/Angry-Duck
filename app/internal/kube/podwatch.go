@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"sync"
@@ -13,10 +12,6 @@ import (
 
 	"angryduck/internal/logging"
 )
-
-// watchTimeout is how long one watch request may run; the API server ends
-// it then, and the watch resumes from the last version seen.
-const watchTimeout = 5 * time.Minute
 
 // PodWatch keeps the pods matching a field selector, following a watch
 // instead of listing them on a timer, and calls changed after every change.
@@ -30,10 +25,13 @@ const watchTimeout = 5 * time.Minute
 type PodWatch struct {
 	c        *Client
 	stream   *http.Client
-	selector string
+	path     string
+	selector string // as given; query is what is sent
+	query    url.Values
 	resync   time.Duration
 	fallback time.Duration
 	changed  func()
+	onPod    func(kind string, p *Pod)
 
 	mu     sync.Mutex
 	pods   map[string]Pod
@@ -42,10 +40,33 @@ type PodWatch struct {
 
 // NewPodWatch builds a watch of pods matching fieldSelector.
 func NewPodWatch(c *Client, fieldSelector string, resync, fallback time.Duration, changed func()) *PodWatch {
+	return newPodWatch(c, podsPath, fieldSelector, url.Values{"fieldSelector": {fieldSelector}}, resync, fallback, changed)
+}
+
+// NewVersionWatch builds a watch of only the pods of one namespace that
+// carry one version label (see Pod.Version): the new pods of one rollout.
+func NewVersionWatch(c *Client, namespace, labelSelector string, resync, fallback time.Duration, changed func()) *PodWatch {
+	return newPodWatch(c, "/api/v1/namespaces/"+url.PathEscape(namespace)+"/pods", labelSelector,
+		url.Values{"labelSelector": {labelSelector}}, resync, fallback, changed)
+}
+
+func newPodWatch(c *Client, path, selector string, query url.Values, resync, fallback time.Duration, changed func()) *PodWatch {
 	// A watch is one long response: no client-wide timeout, the request's
 	// context bounds it instead.
 	stream := &http.Client{Transport: c.http.Transport}
-	return &PodWatch{c: c, stream: stream, selector: fieldSelector, resync: resync, fallback: fallback, changed: changed, pods: map[string]Pod{}}
+	return &PodWatch{c: c, stream: stream, path: path, selector: selector, query: query, resync: resync, fallback: fallback, changed: changed, pods: map[string]Pod{}}
+}
+
+// OnPod makes the watch hand every pod it hears of to fn, one at a time:
+// kind is LIST for a pod found by listing (its past is unknown), else
+// ADDED, MODIFIED or DELETED. fn must not block or keep p. Call it before
+// Run.
+func (w *PodWatch) OnPod(fn func(kind string, p *Pod)) { w.onPod = fn }
+
+// Pods returns the watched pods; ok is false before the first list.
+func (w *PodWatch) Pods() (pods []Pod, ok bool) {
+	pods, err := w.ListPods(context.Background(), w.selector)
+	return pods, err == nil
 }
 
 // ListPods returns the watched pods. The selector is fixed at NewPodWatch;
@@ -66,6 +87,14 @@ func (w *PodWatch) ListPods(_ context.Context, fieldSelector string) ([]Pod, err
 	return out, nil
 }
 
+// Pod returns one watched pod, if it matches the selector right now.
+func (w *PodWatch) Pod(namespace, name string) (Pod, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	p, ok := w.pods[namespace+"/"+name]
+	return p, ok
+}
+
 func podKey(p *Pod) string { return p.Metadata.Namespace + "/" + p.Metadata.Name }
 
 // Run follows the pods until ctx is done.
@@ -81,7 +110,7 @@ func (w *PodWatch) Run(ctx context.Context) {
 			backoff = min(backoff*2, time.Minute)
 			continue
 		}
-		backoff = time.Second
+		listed := time.Now()
 		deadline := time.Now().Add(w.resync)
 		for ctx.Err() == nil && time.Now().Before(deadline) {
 			next, err := w.watch(ctx, rv, time.Until(deadline))
@@ -95,12 +124,16 @@ func (w *PodWatch) Run(ctx context.Context) {
 				w.poll(ctx)
 				return
 			}
-			if !errors.Is(err, errGone) {
-				logging.Warnf("angryduck-controller: pod watch (%s) broke, listing again: %v", w.selector, err)
-				if !sleep(ctx, time.Second) {
-					return
-				}
+			if time.Since(listed) > backoff {
+				backoff = time.Second // it worked for a while: a new problem
 			}
+			if !errors.Is(err, errGone) {
+				logging.Warnf("angryduck-controller: pod watch (%s) broke, listing again in %s: %v", w.selector, backoff, err)
+			}
+			if !sleep(ctx, backoff) {
+				return
+			}
+			backoff = min(backoff*2, time.Minute)
 			break // relist
 		}
 	}
@@ -110,7 +143,7 @@ func (w *PodWatch) Run(ctx context.Context) {
 func (w *PodWatch) list(ctx context.Context) (string, error) {
 	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	pods, rv, err := w.c.listPods(lctx, w.selector)
+	pods, rv, err := w.c.listPods(lctx, w.path, w.query)
 	if err != nil {
 		return "", err
 	}
@@ -121,6 +154,11 @@ func (w *PodWatch) list(ctx context.Context) (string, error) {
 	w.mu.Lock()
 	w.pods, w.synced = m, true
 	w.mu.Unlock()
+	if w.onPod != nil {
+		for i := range pods {
+			w.onPod("LIST", &pods[i])
+		}
+	}
 	w.changed()
 	return rv, nil
 }
@@ -134,73 +172,31 @@ func (w *PodWatch) poll(ctx context.Context) {
 	}
 }
 
-var errGone = errors.New("resource version too old")
-
-type watchEvent struct {
-	Type   string          `json:"type"`
-	Object json.RawMessage `json:"object"`
-}
-
 // watch follows one watch request from rv for up to max and returns the
 // last version seen. A nil error means the server ended it on its timeout.
 func (w *PodWatch) watch(ctx context.Context, rv string, max time.Duration) (string, error) {
-	secs := int(min(max, watchTimeout) / time.Second)
-	if secs < 1 {
-		return rv, nil
-	}
-	q := url.Values{}
-	q.Set("watch", "1")
-	q.Set("fieldSelector", w.selector)
-	q.Set("resourceVersion", rv)
-	q.Set("allowWatchBookmarks", "true")
-	q.Set("timeoutSeconds", fmt.Sprint(secs))
-	// The server ends it after secs; the margin only catches a dead stream.
-	wctx, cancel := context.WithTimeout(ctx, time.Duration(secs)*time.Second+time.Minute)
-	defer cancel()
-	resp, err := w.c.open(wctx, w.stream, "/api/v1/pods?"+q.Encode())
-	if err != nil {
-		return rv, err
-	}
-	defer resp.Body.Close()
-	dec := json.NewDecoder(resp.Body)
-	for {
-		var ev watchEvent
-		if err := dec.Decode(&ev); err != nil {
-			if ctx.Err() == nil && wctx.Err() == nil && errors.Is(err, io.EOF) {
-				return rv, nil
-			}
-			return rv, err
-		}
-		if ev.Type == "ERROR" {
-			var st struct {
-				Code int `json:"code"`
-			}
-			_ = json.Unmarshal(ev.Object, &st)
-			if st.Code == http.StatusGone {
-				return rv, errGone
-			}
-			return rv, fmt.Errorf("watch error %s", ev.Object)
-		}
+	return w.c.watch(ctx, w.stream, w.path, w.query, rv, max, func(kind string, object json.RawMessage) (string, error) {
 		var p Pod
-		if err := json.Unmarshal(ev.Object, &p); err != nil {
-			return rv, err
-		}
-		if p.Metadata.ResourceVersion != "" {
-			rv = p.Metadata.ResourceVersion
+		if err := json.Unmarshal(object, &p); err != nil {
+			return "", err
 		}
 		w.mu.Lock()
-		switch ev.Type {
+		switch kind {
 		case "ADDED", "MODIFIED":
 			w.pods[podKey(&p)] = p
 		case "DELETED": // gone, or no longer matching the selector
 			delete(w.pods, podKey(&p))
 		default: // BOOKMARK: only the version moved
 			w.mu.Unlock()
-			continue
+			return p.Metadata.ResourceVersion, nil
 		}
 		w.mu.Unlock()
+		if w.onPod != nil {
+			w.onPod(kind, &p)
+		}
 		w.changed()
-	}
+		return p.Metadata.ResourceVersion, nil
+	})
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {

@@ -96,6 +96,9 @@ type Registry struct {
 	// onImageState runs, outside mu, after a report changed a node's
 	// image state.
 	onImageState []func()
+	// onInventory runs, outside mu, after a report changed which images a
+	// node holds.
+	onInventory []func(node string)
 }
 
 // OnImageState registers fn to run after any report that changed a
@@ -105,6 +108,31 @@ func (r *Registry) OnImageState(fn func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.onImageState = append(r.onImageState, fn)
+}
+
+// OnInventory registers fn to run after any report that changed which
+// images a node holds. fn must not block.
+func (r *Registry) OnInventory(fn func(node string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onInventory = append(r.onInventory, fn)
+}
+
+// NodeHasImages reports whether node holds all of images (normalized
+// references); known is false when no fresh worker reports for it.
+func (r *Registry) NodeHasImages(node string, images []string) (has, known bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	w := r.workers[node]
+	if w == nil || !r.isFresh(w, time.Now()) {
+		return false, false
+	}
+	for _, img := range images {
+		if !w.HasImage(img) {
+			return false, true
+		}
+	}
+	return true, true
 }
 
 // SetCompanionAck makes every report ack carry what fn returns for the
@@ -304,13 +332,18 @@ func (r *Registry) Update(rep model.WorkerReport) model.ReportAck {
 		ack.LayersSeq = r.layers.Seq(rep.NodeID)
 	}
 	r.mu.Lock()
-	var stateChanged bool
+	var stateChanged, imagesChanged bool
 	defer func() {
-		fns := r.onImageState
+		fns, invFns := r.onImageState, r.onInventory
 		r.mu.Unlock()
 		if stateChanged {
 			for _, fn := range fns {
 				fn()
+			}
+		}
+		if imagesChanged {
+			for _, fn := range invFns {
+				fn(rep.NodeID)
 			}
 		}
 	}()
@@ -348,7 +381,9 @@ func (r *Registry) Update(rep model.WorkerReport) model.ReportAck {
 		}
 	} else {
 		w.Repos = r.names.internList(w.Repos, rep.Repos)
-		w.Images = r.names.internList(w.Images, rep.Images)
+		images := r.names.internList(w.Images, rep.Images)
+		imagesChanged = len(images) != len(w.Images) || (len(images) > 0 && &images[0] != &w.Images[0])
+		w.Images = images
 		w.invHash = rep.InventoryHash
 		inUse := r.names.internRefs(w.InUse, rep.InUse)
 		retained := rep.Retained

@@ -85,7 +85,11 @@ func main() {
 		server.SetWebhookToken(wt)
 		log.Printf("angryduck-controller: /webhook/preheat requires the webhook token from %s", webhookTokenPath)
 	case webhookTokenPath == "" || errors.Is(err, fs.ErrNotExist):
-		log.Printf("angryduck-controller: WARNING: no webhook token at %q: /webhook/preheat is unauthenticated", webhookTokenPath)
+		if authMode == sharedtoken.Warn {
+			log.Printf("angryduck-controller: WARNING: no webhook token at %q: AUTH_MODE=warn leaves /webhook/preheat open to anyone who can reach it", webhookTokenPath)
+		} else {
+			log.Printf("angryduck-controller: WARNING: no webhook token at %q: /webhook/preheat refuses every request until its Secret exists and this pod restarts", webhookTokenPath)
+		}
 	default:
 		// A token that exists but is unusable is a mistake, not a choice
 		// to run open.
@@ -113,6 +117,16 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	var api *kube.Client // nil: no Kubernetes API access, apiErr says why
+	var apiErr error
+	if feat.Rescue || feat.PodPullMetrics || feat.Releases {
+		api, apiErr = kube.InCluster()
+	}
+	var pendingPods *kube.PodWatch // the rescuer's, nil when rescue is off
+	releases := newReleases(ctx, registry, api, apiErr, feat.Releases)
+	if releases != nil {
+		server.SetReleases(releases)
+	}
 	companions := newCompanions(registry, staleAfter, excludeNodeSubstrings, feat.Companion)
 	if companions != nil {
 		server.SetCompanions(companions)
@@ -121,7 +135,7 @@ func main() {
 	// other, and the workers only accept that with the shared token.
 	token, tokenErr := sharedtoken.Load(config.String("RESCUE_TOKEN_PATH", "/etc/angryduck/rescue-token/token"))
 	if tokenErr != nil {
-		log.Printf("angryduck-controller: WARNING: no usable rescue token, so rescue, propagation and image retention are off: %v", tokenErr)
+		log.Printf("angryduck-controller: WARNING: no usable rescue token, so rescue, propagation and image retention are off, and /report refuses every worker unless AUTH_MODE=warn: %v", tokenErr)
 	} else {
 		server.SetToken(token)
 		ranker.SetToken(token)
@@ -130,8 +144,12 @@ func main() {
 				time.Duration(config.Int("MIRROR_RESOLVE_NEWEST_TIMEOUT_MS", 2000))*time.Millisecond)
 		}
 		log.Printf("angryduck-controller: /report requires the shared token (AUTH_MODE=%s)", authMode)
-		rescuer, pods := newRescuer(registry, token, feat.Rescue)
+		rescuer, pods := newRescuer(registry, api, apiErr, token, feat.Rescue)
 		if rescuer != nil {
+			pendingPods = pods
+			if releases != nil {
+				pods.OnPod(releases.Pod)
+			}
 			if resolver != nil {
 				rescuer.SetLayerResolver(resolver, platform)
 			}
@@ -179,6 +197,14 @@ func main() {
 		go companions.Run(ctx) // after SetKeep
 	}
 
+	if releases != nil && pendingPods == nil {
+		// No rescuer to share the watch of Pending pods with.
+		pods := newPendingWatch(api, func() {})
+		pods.OnPod(releases.Pod)
+		go pods.Run(ctx)
+	}
+	startPodPulls(ctx, api, apiErr, pendingPods, feat.PodPullMetrics)
+
 	if originInterval > 0 {
 		// Its own client: its checks never queue behind, or hold up, the
 		// manifest reads preheats and spreads wait on.
@@ -201,9 +227,10 @@ func main() {
 	go ranker.Run(ctx)
 
 	httpServer := &http.Server{
-		Addr:        listenAddr,
-		Handler:     memlimit.AfterEach(server.Handler()),
-		IdleTimeout: idleConnTimeout,
+		Addr:              listenAddr,
+		Handler:           memlimit.AfterEach(server.Handler()),
+		ReadHeaderTimeout: config.Duration("HTTP_HEADER_TIMEOUT_S", 10),
+		IdleTimeout:       idleConnTimeout,
 	}
 
 	go func() {
@@ -227,14 +254,13 @@ func main() {
 // with a log line saying why. Rescue is on by default but needs two things
 // the base install didn't: a service account allowed to list pods, and the
 // shared token the workers check.
-func newRescuer(registry *controller.Registry, token string, enabled bool) (*controller.Rescuer, *kube.PodWatch) {
+func newRescuer(registry *controller.Registry, api *kube.Client, apiErr error, token string, enabled bool) (*controller.Rescuer, *kube.PodWatch) {
 	if !enabled {
 		log.Println("angryduck-controller: rescue disabled (RESCUE_ENABLED=false)")
 		return nil, nil
 	}
-	api, err := kube.InCluster()
-	if err != nil {
-		log.Printf("angryduck-controller: WARNING: rescue disabled, no Kubernetes API access: %v", err)
+	if apiErr != nil {
+		log.Printf("angryduck-controller: WARNING: rescue disabled, no Kubernetes API access: %v", apiErr)
 		return nil, nil
 	}
 	cfg := controller.RescuerConfig{
@@ -248,14 +274,64 @@ func newRescuer(registry *controller.Registry, token string, enabled bool) (*con
 	// Pending pods are watched, so a pod stuck pulling is seen as kubelet
 	// reports it; the tick only re-checks backoffs in memory.
 	var rescuer *controller.Rescuer
-	pods := kube.NewPodWatch(api, "status.phase=Pending", config.Duration("RESCUE_RESYNC_INTERVAL_S", 600), cfg.Interval,
-		func() {
-			if rescuer != nil {
-				rescuer.Wake()
-			}
-		})
+	pods := newPendingWatch(api, func() {
+		if rescuer != nil {
+			rescuer.Wake()
+		}
+	})
 	rescuer = controller.NewRescuer(registry, pods, token, cfg)
 	return rescuer, pods
+}
+
+// newPendingWatch follows the Pending pods of every namespace.
+func newPendingWatch(api *kube.Client, changed func()) *kube.PodWatch {
+	return kube.NewPodWatch(api, "status.phase=Pending", config.Duration("RESCUE_RESYNC_INTERVAL_S", 600), config.Duration("RESCUE_INTERVAL_S", 15), changed)
+}
+
+// newReleases sets up measuring how long releases take, or returns nil when
+// it's off or can't work. It needs a service account allowed to list and
+// watch pods, and to get Deployments, StatefulSets and DaemonSets.
+func newReleases(ctx context.Context, registry *controller.Registry, api *kube.Client, apiErr error, enabled bool) *controller.Releases {
+	if !enabled {
+		log.Println("angryduck-controller: release times disabled (RELEASES_ENABLED=false)")
+		return nil
+	}
+	if apiErr != nil {
+		log.Printf("angryduck-controller: WARNING: release times disabled, no Kubernetes API access: %v", apiErr)
+		return nil
+	}
+	cfg := controller.ReleasesConfig{
+		Window:     config.Duration("RELEASE_WINDOW_S", 86400),
+		MaxWatches: config.Int("RELEASE_MAX_WATCHES", 50),
+	}
+	if cfg.Window <= 0 {
+		log.Println("angryduck-controller: release times disabled (RELEASE_WINDOW_S=0)")
+		return nil
+	}
+	return controller.NewReleases(ctx, registry, controller.KubeReleasesAPI(api,
+		config.Duration("RESCUE_RESYNC_INTERVAL_S", 600), config.Duration("RESCUE_INTERVAL_S", 15)), cfg)
+}
+
+// startPodPulls follows kubelet's Pulled events and publishes how long each
+// pod's image pull took. pods is the rescuer's watch, nil without one. It
+// needs a service account allowed to list and watch events.
+func startPodPulls(ctx context.Context, api *kube.Client, apiErr error, pods *kube.PodWatch, enabled bool) {
+	switch {
+	case !enabled:
+		log.Println("angryduck-controller: pod pull metrics disabled (POD_PULL_METRICS_ENABLED=false)")
+		return
+	case metrics.EventTTL() <= 0:
+		log.Println("angryduck-controller: pod pull metrics disabled (METRICS_EVENT_TTL_S=0)")
+		return
+	case apiErr != nil:
+		log.Printf("angryduck-controller: WARNING: pod pull metrics disabled, no Kubernetes API access: %v", apiErr)
+		return
+	}
+	var watched func(namespace, name string) (kube.Pod, bool)
+	if pods != nil {
+		watched = pods.Pod
+	}
+	go kube.NewEventWatch(api, controller.PodPullSelector, controller.NewPodPulls(watched, api.FindPod).Handle).Run(ctx)
 }
 
 // newPropagator sets up spreading each pushed image to every eligible node
