@@ -9,16 +9,28 @@ metadata:
     app.kubernetes.io/component: controller
 spec:
   parentRefs:
-    - name: gateway
-      namespace: {{ .Release.Namespace }}
-      sectionName: https
+    - name: {{ .Values.gateway.name }}
+      namespace: {{ .Values.gateway.namespace | default .Release.Namespace }}
+      {{- with .Values.gateway.sectionName }}
+      sectionName: {{ . }}
+      {{- end }}
+  {{- with .Values.gateway.hostname }}
   hostnames:
-    - {{ .Values.gateway.hostname | quote }}
+    - {{ . | quote }}
+  {{- end }}
   rules:
     - matches:
         - path:
             type: Exact
-            value: /webhook/preheat
+            value: {{ .Values.gateway.path }}
+      {{- if ne .Values.gateway.path "/webhook/preheat" }}
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /webhook/preheat
+      {{- end }}
       backendRefs:
         - name: angryduck-controller
           port: 8080

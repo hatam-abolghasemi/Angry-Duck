@@ -52,15 +52,23 @@ registryCredentials:
   secretName: registry-pull
   optional: true
 
-ingress:
+# Expose the webhook with a Gateway API HTTPRoute, attached to a Gateway you
+# already run. Needs the Gateway API CRDs. namespace: empty means the
+# release's. Without a Gateway, turn this off and ingress on.
+gateway:
   enabled: true
+  name: gateway
+  namespace: ""
+  sectionName: https
+  hostname: angryduck.example.com
+  path: /webhook/preheat
+
+ingress:
+  enabled: false
   className: nginx
   annotations: {}
   host: angryduck.example.com
   path: /webhook/preheat
-
-gateway:
-  enabled: false
 
 serviceMonitor:
   enabled: true
@@ -72,7 +80,12 @@ config:
   LOG_LEVEL: "info"
   METRICS_LABEL_REGISTRY: "true"
   METRICS_EVENT_TTL_S: "15"
+  POD_PULL_METRICS_ENABLED: "true"
+  RELEASES_ENABLED: "true"
+  RELEASE_WINDOW_S: "86400"
+  RELEASE_MAX_WATCHES: "50"
   IDLE_CONN_TIMEOUT_S: "60"
+  HTTP_HEADER_TIMEOUT_S: "10"
   CONTROLLER_LISTEN_ADDR: ":8080"
   WAKE_COALESCE_MS: "50"
   WORKER_STALE_AFTER_S: "30"
