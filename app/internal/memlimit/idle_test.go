@@ -19,6 +19,29 @@ func retained() uint64 {
 	return s[0].Value.Uint64() + s[1].Value.Uint64()
 }
 
+// Work that never pauses for quietAfter doesn't keep freed heap for good.
+func TestSoonHasADeadline(t *testing.T) {
+	oldQ, oldD := quietAfter, quietDeadline
+	quietAfter, quietDeadline = 100*time.Millisecond, 200*time.Millisecond
+	defer func() { quietAfter, quietDeadline = oldQ, oldD }()
+	Soon()
+	soon.mu.Lock()
+	first := soon.since
+	soon.mu.Unlock()
+	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		Soon() // never quiet
+		soon.mu.Lock()
+		ran := soon.since != first
+		soon.mu.Unlock()
+		if ran {
+			return
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("steady work kept the hand-back away")
+		}
+	}
+}
+
 // ReleaseWhenIdle only sets the threshold: it returns at once, and nothing
 // runs until a burst of work ends (Soon).
 func TestReleaseWhenIdleRunsNothingOnItsOwn(t *testing.T) {

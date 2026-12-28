@@ -73,28 +73,46 @@ func quiet() {
 // before freed heap is handed back.
 var quietAfter = 5 * time.Second
 
+// quietDeadline bounds that wait: on a process that is never quiet for that
+// long (a busy mirror, a controller a big fleet reports to), freed heap goes
+// back at most this long after the work that left it.
+var quietDeadline = time.Minute
+
 var soon struct {
-	mu sync.Mutex
-	t  *time.Timer
+	mu    sync.Mutex
+	t     *time.Timer
+	since time.Time // the first burst quiet hasn't run after yet; zero: none
 }
 
 // Soon says a burst of work (a transfer, a request, a pass over the images)
 // just ended: freed heap goes back to the OS once nothing else has called
 // Soon for a few seconds, instead of at the next interval. Back-to-back
-// work keeps pushing it back, so a busy stretch never pays for it.
+// work keeps pushing it back, up to quietDeadline, so a busy stretch pays
+// for it at most once a minute.
 func Soon() {
 	soon.mu.Lock()
 	defer soon.mu.Unlock()
+	now, wait := time.Now(), quietAfter
+	if soon.since.IsZero() {
+		soon.since = now
+	} else {
+		wait = max(0, min(wait, quietDeadline-now.Sub(soon.since)))
+	}
 	if soon.t == nil {
-		soon.t = time.AfterFunc(quietAfter, quiet)
+		soon.t = time.AfterFunc(wait, func() {
+			soon.mu.Lock()
+			soon.since = time.Time{}
+			soon.mu.Unlock()
+			quiet()
+		})
 		return
 	}
-	soon.t.Reset(quietAfter)
+	soon.t.Reset(wait)
 }
 
 // AfterEach wraps h so every request it handles counts as work in flight
-// (Working) and ends with Soon, except health checks and metrics scrapes
-// (see notWork).
+// (Working) and ends with Soon, except those that arrive on a schedule (see
+// notWork).
 func AfterEach(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if notWork(r.URL.Path) {
@@ -109,11 +127,12 @@ func AfterEach(h http.Handler) http.Handler {
 }
 
 // notWork is the requests that arrive on a schedule whether or not there
-// is work: kubelet's probes (/healthz, every 5 and 10 s) and Prometheus'
-// scrape (/metrics, every 15 s). Counted as work, they keep restarting
-// Soon's quiet wait, and on a node where they land close enough together
-// the wait never ends: freed heap and page cache stay until the next
-// interval.
+// is work: kubelet's probes (/healthz, every 5 and 10 s), Prometheus'
+// scrape (/metrics, every 15 s) and, on the controller, the workers' reports
+// (/report, every 15 s from each: a few a second on a big fleet), whose
+// handler calls Soon itself when one carried more than a heartbeat. Counted
+// as work, they keep restarting Soon's quiet wait, and where they land close
+// enough together it only ends at quietDeadline.
 func notWork(path string) bool {
-	return path == "/healthz" || path == "/metrics"
+	return path == "/healthz" || path == "/metrics" || path == "/report"
 }
