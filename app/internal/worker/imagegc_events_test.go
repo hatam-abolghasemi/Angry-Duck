@@ -14,7 +14,7 @@ type countingImages struct {
 	lists atomic.Int32
 }
 
-func (c *countingImages) ImageTargetsLabeled(ctx context.Context, label string) (map[string]string, map[string]string, error) {
+func (c *countingImages) ImageTargetsLabeled(ctx context.Context, label string) (map[string]string, map[string]string, map[string]bool, error) {
 	c.lists.Add(1)
 	return c.fakeImages.ImageTargetsLabeled(ctx, label)
 }

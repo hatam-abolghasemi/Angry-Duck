@@ -72,8 +72,9 @@ const RetainLabel = "angryduck.io/last-survivor"
 // ImageStore is what the cleanup needs from containerd. ContainerdStore has it.
 type ImageStore interface {
 	// ImageTargetsLabeled maps every image name to its target digest and,
-	// from the same listing, every target carrying label to its value.
-	ImageTargetsLabeled(ctx context.Context, label string) (targets, labeled map[string]string, err error)
+	// from the same listing, every target carrying label to its value, and
+	// the targets containerd was told never to remove.
+	ImageTargetsLabeled(ctx context.Context, label string) (targets, labeled map[string]string, pinned map[string]bool, err error)
 	DeleteImages(ctx context.Context, names ...string) error
 	// SetImageLabel sets label on names, or removes it with value "".
 	SetImageLabel(ctx context.Context, label, value string, names ...string) error
@@ -146,6 +147,8 @@ type ImageGC struct {
 	removed  map[string]removal // target digest -> when, under which name
 	returned map[string]*churn  // target digest -> how often it came back
 	churnPub bool               // returned changed since last published
+
+	pinned map[string]bool // targets containerd must keep, as of the last listing
 
 	// Retention: retained is every target carrying RetainLabel and when
 	// its copy expires, from the last listing plus the controller's orders
@@ -344,7 +347,7 @@ func (g *ImageGC) list(ctx context.Context, now time.Time) (groups map[string][]
 		label = RetainLabel
 	}
 	listedAt := time.Now()
-	targets, labeled, err := g.store.ImageTargetsLabeled(ctx, label)
+	targets, labeled, pinned, err := g.store.ImageTargetsLabeled(ctx, label)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -381,6 +384,7 @@ func (g *ImageGC) list(ctx context.Context, now time.Time) (groups map[string][]
 			g.dirty = true
 		}
 	}
+	g.pinned = pinned
 	g.noteCompanionsLocked(pods, targets, groups)
 	if g.cfg.Retention {
 		g.inUseNow = inUse
@@ -715,7 +719,7 @@ type keptCopy struct {
 	left  time.Duration
 }
 
-// plan returns every image that isn't in use, protected or busy, oldest
+// plan returns every image that isn't in use, pinned, protected or busy, oldest
 // first: unused (old tier if unused for UnusedFor, else pressure tier) and
 // expired retention copies. Retention copies not yet expired are in
 // neither; kept lists them.
@@ -725,7 +729,7 @@ func (g *ImageGC) plan(groups map[string][]string, inUse map[string]bool, now ti
 	unused = make([]candidate, 0, len(groups)-len(inUse))
 	var companions []candidate
 	for d, names := range groups {
-		if inUse[d] || g.protected(names) || (g.busy != nil && g.busy(names)) {
+		if inUse[d] || g.pinned[d] || g.protected(names) || (g.busy != nil && g.busy(names)) {
 			continue
 		}
 		if until, ok := g.retained[d]; ok {
@@ -868,7 +872,7 @@ func (g *ImageGC) HandleRetain(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid order", http.StatusBadRequest)
 		return
 	}
-	targets, _, err := g.store.ImageTargetsLabeled(r.Context(), "")
+	targets, _, _, err := g.store.ImageTargetsLabeled(r.Context(), "")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
@@ -948,7 +952,7 @@ func (g *ImageGC) recordOrderLocked(digest string, until time.Time) {
 // calls it at startup with retention off (or the cleanup off), so no
 // mark outlives the feature.
 func Unretain(ctx context.Context, store ImageStore, nodeID string) {
-	targets, labeled, err := store.ImageTargetsLabeled(ctx, RetainLabel)
+	targets, labeled, _, err := store.ImageTargetsLabeled(ctx, RetainLabel)
 	if err != nil || len(labeled) == 0 {
 		return
 	}

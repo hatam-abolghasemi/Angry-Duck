@@ -26,7 +26,9 @@ func TestGuard(t *testing.T) {
 		header string
 		want   int
 	}{
-		{"no token configured passes", &Auth{}, "", 200},
+		{"no token configured rejects", &Auth{}, "", 401},
+		{"no token configured rejects an empty one", &Auth{}, "Bearer ", 401},
+		{"no token configured, warn passes", &Auth{Mode: Warn}, "", 200},
 		{"enforce rejects missing", &Auth{Token: tok}, "", 401},
 		{"enforce rejects wrong", &Auth{Token: tok}, "Bearer nope", 401},
 		{"enforce accepts valid", &Auth{Token: tok}, "Bearer " + tok, 200},

@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -142,9 +143,15 @@ func leanSnapshotNames(ctx context.Context, cc grpc.ClientConnInterface, snapsho
 	return keys, nil
 }
 
-// leanImages lists every image: its name, the digest of its target, and
-// the value of label on it ("" when it hasn't one, or label is "").
-func leanImages(ctx context.Context, cc grpc.ClientConnInterface, label string, fn func(name, target, value string)) error {
+// pinnedLabel is on the images containerd was told never to remove, the
+// sandbox image every pod starts from among them. kubelet's image cleanup
+// skips them too.
+const pinnedLabel, pinnedValue = "io.cri-containerd.pinned", "pinned"
+
+// leanImages lists every image: its name, the digest of its target, the
+// value of label on it ("" when it hasn't one, or label is ""), and whether
+// it is pinned.
+func leanImages(ctx context.Context, cc grpc.ClientConnInterface, label string, fn func(name, target, value string, pinned bool)) error {
 	opt, err := leanCallOption()
 	if err != nil {
 		return err
@@ -152,11 +159,11 @@ func leanImages(ctx context.Context, cc grpc.ClientConnInterface, label string, 
 	return errdefs.FromGRPC(cc.Invoke(ctx, imagesListMethod, &imagesapi.ListImagesRequest{}, &leanReply{parse: func(b []byte) error {
 		// ListImagesResponse: repeated Image images = 1.
 		return eachMessage(b, 1, func(img []byte) error {
-			name, target, value, err := parseImage(img, label)
+			name, target, value, pinned, err := parseImage(img, label)
 			if err != nil {
 				return err
 			}
-			fn(name, target, value)
+			fn(name, target, value, pinned)
 			return nil
 		})
 	}}, opt))
@@ -166,52 +173,55 @@ func leanImages(ctx context.Context, cc grpc.ClientConnInterface, label string, 
 // = 2, Descriptor target = 3 (Descriptor: string digest = 2). As in a full
 // decode, a field given twice keeps its last value, and a message given
 // twice is merged.
-func parseImage(b []byte, label string) (name, target, value string, err error) {
+func parseImage(b []byte, label string) (name, target, value string, pinned bool, err error) {
 	for len(b) > 0 {
 		num, typ, n := protowire.ConsumeTag(b)
 		if n < 0 {
-			return "", "", "", protowire.ParseError(n)
+			return "", "", "", false, protowire.ParseError(n)
 		}
 		b = b[n:]
 		if typ != protowire.BytesType || num < 1 || num > 3 {
 			if n = protowire.ConsumeFieldValue(num, typ, b); n < 0 {
-				return "", "", "", protowire.ParseError(n)
+				return "", "", "", false, protowire.ParseError(n)
 			}
 			b = b[n:]
 			continue
 		}
 		v, n := protowire.ConsumeBytes(b)
 		if n < 0 {
-			return "", "", "", protowire.ParseError(n)
+			return "", "", "", false, protowire.ParseError(n)
 		}
 		b = b[n:]
 		switch num {
 		case 1:
 			if name, err = utf8String(v); err != nil {
-				return "", "", "", err
+				return "", "", "", false, err
 			}
 		case 2:
-			if label == "" {
+			if label == "" && !bytes.Contains(v, []byte(pinnedLabel)) {
 				continue
 			}
 			k, val, err := mapEntry(v)
 			if err != nil {
-				return "", "", "", err
+				return "", "", "", false, err
 			}
-			if k == label {
+			switch k {
+			case pinnedLabel:
+				pinned = val == pinnedValue
+			case label:
 				value = val
 			}
 		case 3:
 			d, ok, err := optionalStringField(v, 2)
 			if err != nil {
-				return "", "", "", err
+				return "", "", "", false, err
 			}
 			if ok {
 				target = d
 			}
 		}
 	}
-	return name, target, value, nil
+	return name, target, value, pinned, nil
 }
 
 // eachMessage calls fn with every field num of b, a message field.

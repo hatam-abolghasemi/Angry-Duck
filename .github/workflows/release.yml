@@ -15,9 +15,9 @@ on:
         description: "Title after the dash (default: the tag's message)"
         required: false
 
+# Each job adds only what it writes.
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 concurrency:
   group: release-${{ github.event.inputs.tag || github.ref_name }}
@@ -62,6 +62,9 @@ jobs:
     name: Image ${{ matrix.component }}
     needs: prepare
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     strategy:
       matrix:
         component: [controller, worker]
@@ -96,6 +99,9 @@ jobs:
     name: Helm chart
     needs: prepare
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -115,6 +121,8 @@ jobs:
     name: GitHub release
     needs: [prepare, images, chart]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
         with:

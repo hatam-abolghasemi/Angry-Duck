@@ -188,3 +188,63 @@ func RegistryLabel(ref string, enabled bool) string {
 	}
 	return RegistryHost(ref)
 }
+
+// maxRef bounds a reference: 255 characters of name, 128 of tag, a digest,
+// with room to spare.
+const maxRef = 1024
+
+// Valid reports whether a normalized reference can name an image at all.
+// References come from CI, the runtime and other nodes, and end up in
+// registry URLs, file paths and labels, so what could change the meaning of
+// those (spaces, quotes, "..", "?", "%") is refused. It is looser than the
+// registry's own grammar: a well-formed name that doesn't exist is the
+// registry's to refuse.
+func Valid(ref string) bool {
+	host, rest, ok := strings.Cut(ref, "/")
+	if !ok || len(ref) > maxRef || !ValidHost(host) {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if c := rest[i]; !alnum(c) && !strings.ContainsRune("._-/:@+", rune(c)) {
+			return false
+		}
+	}
+	for _, seg := range strings.Split(rest, "/") {
+		if seg == "" || seg[0] == '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidHost reports whether host can be a registry host, with or without a
+// port. It is safe as one element of a file path and inside a quoted string.
+func ValidHost(host string) bool {
+	if host == "" || len(host) > 261 || !alnum(host[0]) && host[0] != '[' || strings.Contains(host, "..") {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		if c := host[i]; !alnum(c) && !strings.ContainsRune("._-:[]", rune(c)) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidDigest reports whether d is a whole sha256 digest.
+func ValidDigest(d string) bool {
+	h, ok := strings.CutPrefix(d, "sha256:")
+	if !ok || len(h) != 64 {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		if c := h[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func alnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}

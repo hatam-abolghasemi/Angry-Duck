@@ -874,22 +874,29 @@ func (s *ContainerdStore) ImageNames(ctx context.Context) ([]string, error) {
 
 // ImageTargets maps every image name to the digest it points at.
 func (s *ContainerdStore) ImageTargets(ctx context.Context) (map[string]string, error) {
-	targets, _, err := s.ImageTargetsLabeled(ctx, "")
+	targets, _, _, err := s.ImageTargetsLabeled(ctx, "")
 	return targets, err
 }
 
 // ImageTargetsLabeled is ImageTargets plus, from the same listing, the
 // value of label on every target that carries it on any of its names.
-// labeled is nil when no image carries it.
-func (s *ContainerdStore) ImageTargetsLabeled(ctx context.Context, label string) (targets, labeled map[string]string, err error) {
+// labeled is nil when no image carries it. pinned is the targets containerd
+// must keep (see pinnedLabel), nil when there are none.
+func (s *ContainerdStore) ImageTargetsLabeled(ctx context.Context, label string) (targets, labeled map[string]string, pinned map[string]bool, err error) {
 	release, err := acquireListing(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer release()
 	targets = make(map[string]string)
-	err = leanImages(s.ns(ctx), s.client.Conn(), label, func(name, d, v string) {
+	err = leanImages(s.ns(ctx), s.client.Conn(), label, func(name, d, v string, pin bool) {
 		targets[name] = d
+		if pin {
+			if pinned == nil {
+				pinned = map[string]bool{}
+			}
+			pinned[d] = true
+		}
 		if label != "" && v != "" {
 			if labeled == nil {
 				labeled = map[string]string{}
@@ -898,9 +905,9 @@ func (s *ContainerdStore) ImageTargetsLabeled(ctx context.Context, label string)
 		}
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return targets, labeled, nil
+	return targets, labeled, pinned, nil
 }
 
 // SetImageLabel sets label to value on image names, or removes it with

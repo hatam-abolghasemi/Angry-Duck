@@ -143,7 +143,7 @@ func (rs *Rescue) HandleRescue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var order model.RescueOrder
-	if err := json.NewDecoder(r.Body).Decode(&order); err != nil || order.Image == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxOrderBody)).Decode(&order); err != nil || order.Image == "" {
 		http.Error(w, "invalid rescue order", http.StatusBadRequest)
 		return
 	}

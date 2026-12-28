@@ -443,7 +443,7 @@ func TestContainerd_RetainLabel(t *testing.T) {
 	if err := s.SetImageLabel(ctx, RetainLabel, "1999999999", testImage, "never-existed:1"); err != nil {
 		t.Fatalf("SetImageLabel: %v", err)
 	}
-	targets, labeled, err := s.ImageTargetsLabeled(ctx, RetainLabel)
+	targets, labeled, _, err := s.ImageTargetsLabeled(ctx, RetainLabel)
 	if err != nil || targets[testImage] != img.manifest || labeled[img.manifest] != "1999999999" {
 		t.Fatalf("listing: %v %v %v", targets, labeled, err)
 	}
@@ -457,7 +457,7 @@ func TestContainerd_RetainLabel(t *testing.T) {
 	if _, ok := got.Labels[RetainLabel]; ok || got.Labels["other"] != "kept" {
 		t.Fatalf("labels after removal: %v", got.Labels)
 	}
-	if _, labeled, _ := s.ImageTargetsLabeled(ctx, RetainLabel); len(labeled) != 0 {
+	if _, labeled, _, _ := s.ImageTargetsLabeled(ctx, RetainLabel); len(labeled) != 0 {
 		t.Fatalf("still listed as labeled: %v", labeled)
 	}
 }

@@ -140,7 +140,7 @@ func ParseRef(image string) (Ref, error) {
 	} else {
 		r.Repo, r.Reference = rest, "latest"
 	}
-	if r.Repo == "" || r.Reference == "" {
+	if r.Repo == "" || r.Reference == "" || !imageref.Valid(image) {
 		return Ref{}, fmt.Errorf("cannot parse image %q", image)
 	}
 	r.APIHost = r.Host
@@ -235,6 +235,9 @@ func (c *Client) resolve(ctx context.Context, image, platform string) (Resolved,
 		if err != nil {
 			return Resolved{}, fmt.Errorf("image %s: %w", image, err)
 		}
+		if !imageref.ValidDigest(chosen) {
+			return Resolved{}, fmt.Errorf("image %s: index has an unusable digest %q", image, chosen)
+		}
 		body, _, err = c.get(ctx, ref, "manifests/"+chosen, acceptManifests)
 		if err != nil {
 			return Resolved{}, err
@@ -248,7 +251,7 @@ func (c *Client) resolve(ctx context.Context, image, platform string) (Resolved,
 			return Resolved{}, fmt.Errorf("parsing platform manifest: %w", err)
 		}
 	}
-	if doc.Config.Digest == "" || len(doc.Layers) == 0 {
+	if !imageref.ValidDigest(doc.Config.Digest) || len(doc.Layers) == 0 {
 		return Resolved{}, fmt.Errorf("image %s: manifest has no config or no layers", image)
 	}
 	cfgBytes, _, err := c.get(ctx, ref, "blobs/"+doc.Config.Digest, "*/*")
@@ -273,7 +276,7 @@ func (c *Client) resolve(ctx context.Context, image, platform string) (Resolved,
 	chains := blobship.ChainIDs(cfg.RootFS.DiffIDs)
 	res.Layers = make([]layerindex.Layer, len(doc.Layers))
 	for i, l := range doc.Layers {
-		if !strings.HasPrefix(l.Digest, "sha256:") || l.Size <= 0 {
+		if !imageref.ValidDigest(l.Digest) || l.Size <= 0 {
 			return Resolved{}, fmt.Errorf("image %s: layer %d has an unusable descriptor", image, i)
 		}
 		res.Layers[i] = layerindex.Layer{Digest: l.Digest, ChainID: chains[i], Size: l.Size, MediaType: l.MediaType}
@@ -436,7 +439,7 @@ func (c *Client) ManifestDigest(ctx context.Context, image string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if d := h.Get("Docker-Content-Digest"); strings.HasPrefix(d, "sha256:") {
+	if d := h.Get("Docker-Content-Digest"); imageref.ValidDigest(d) {
 		return d, nil
 	}
 	body, _, err := c.get(ctx, ref, "manifests/"+ref.Reference, acceptManifests)

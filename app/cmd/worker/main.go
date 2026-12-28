@@ -90,6 +90,7 @@ func main() {
 	// work that used them ends, or after this long (a safety net); see
 	// internal/worker/peerconns.go. Before any peer client is built.
 	idleConnTimeout := config.Duration("IDLE_CONN_TIMEOUT_S", 60)
+	headerTimeout := config.Duration("HTTP_HEADER_TIMEOUT_S", 10)
 	countAPIConns := worker.SetPeerConns(nodeID, idleConnTimeout)
 	if idleConnTimeout > 0 {
 		log.Printf("angryduck-worker[%s]: idle connections to and from peers are closed when their work ends, or after %s idle", nodeID, idleConnTimeout)
@@ -197,7 +198,7 @@ func main() {
 	}
 	token, tokenErr := sharedtoken.Load(config.String("RESCUE_TOKEN_PATH", "/etc/angryduck/rescue-token/token"))
 	if tokenErr != nil {
-		log.Printf("angryduck-worker[%s]: WARNING: no usable token (%v): rescue, propagation and the mirror's peer lookups are off, and /pull is unauthenticated", nodeID, tokenErr)
+		log.Printf("angryduck-worker[%s]: WARNING: no usable token (%v): rescue, propagation and the mirror's peer lookups are off, and /pull refuses every order unless AUTH_MODE=warn", nodeID, tokenErr)
 		token = ""
 	}
 	authMode, err := sharedtoken.ParseMode(config.String("AUTH_MODE", ""))
@@ -473,6 +474,7 @@ func main() {
 			Resolve:   feat.MirrorResolve,
 			NodeID:    nodeID,
 		}
+		mirrorUp := make(chan struct{})
 		if mirrorOn {
 			m := worker.NewMirror(store, nodeID, token, controllerURL)
 			m.RequireClientToken(hosts.Token)
@@ -487,17 +489,21 @@ func main() {
 					time.Duration(config.Int("MIRROR_RESOLVE_VERIFY_TIMEOUT_MS", 3000))*time.Millisecond)
 			}
 			extra = append(extra, m.RegisterPeer)
-			mirrorSrv = &http.Server{Addr: mirrorListen, Handler: memlimit.AfterEach(m.Handler()), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: idleConnTimeout}
-			go func() {
-				log.Printf("angryduck-worker[%s]: mirror listening on %s, containerd reaches it at %s", nodeID, mirrorListen, mirrorAddr)
-				if err := mirrorSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-					log.Printf("angryduck-worker[%s]: WARNING: mirror stopped: %v", nodeID, err)
-				}
-			}()
+			mirrorSrv = &http.Server{Addr: mirrorListen, Handler: memlimit.AfterEach(m.Handler()), ReadHeaderTimeout: headerTimeout, IdleTimeout: idleConnTimeout}
+			go serveMirror(ctx, nodeID, mirrorSrv, hosts, mirrorUp)
 		}
 		// Keep containerd's hosts.toml in step with the registries this
 		// node pulls from (or remove ours when the mirror is off).
 		go func() {
+			if mirrorOn {
+				// Never before the mirror listens: whatever else held its
+				// port would get containerd's requests, and its token.
+				select {
+				case <-ctx.Done():
+					return
+				case <-mirrorUp:
+				}
+			}
 			for {
 				refs, _ := inv.Get(5 * time.Minute)
 				hosts.Sync(refs, mirrorOn)
@@ -514,7 +520,7 @@ func main() {
 	}
 
 	httpServer := &http.Server{Addr: listenAddr, Handler: memlimit.AfterEach(worker.NewServer(auth, puller, rescue, extra...)),
-		IdleTimeout: idleConnTimeout, ConnState: countAPIConns}
+		ReadHeaderTimeout: headerTimeout, IdleTimeout: idleConnTimeout, ConnState: countAPIConns}
 	go func() {
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("angryduck-worker[%s]: http server failed: %v", nodeID, err)
@@ -533,6 +539,34 @@ func main() {
 		// nothing to clean up; the next worker picks those up at startup.
 		shutdown(nodeID, cancel, hosts, mirrorSrv, httpServer, nil, nil, "")
 		os.Exit(1)
+	}
+}
+
+// serveMirror listens on the mirror's address and serves it, closing up once
+// it does. While something else holds the address, containerd isn't pointed
+// at it: files an earlier worker left there are removed, pulls go straight
+// to the registry, and listening is tried again.
+func serveMirror(ctx context.Context, nodeID string, srv *http.Server, hosts *worker.HostsConfig, up chan<- struct{}) {
+	const maxBackoff = time.Minute
+	var ln net.Listener
+	for backoff := time.Second; ; backoff = min(2*backoff, maxBackoff) {
+		var err error
+		if ln, err = net.Listen("tcp", srv.Addr); err == nil {
+			break
+		}
+		n := hosts.RemoveStale()
+		log.Printf("angryduck-worker[%s]: WARNING: mirror off, trying again in %s (removed %d hosts.toml file(s) pointing at it): %v", nodeID, backoff, n, err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+	}
+	log.Printf("angryduck-worker[%s]: mirror listening on %s, containerd reaches it at %s", nodeID, srv.Addr, hosts.Mirror)
+	close(up)
+	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		n := hosts.RemoveOwn()
+		log.Printf("angryduck-worker[%s]: WARNING: mirror stopped, containerd pulls from registries directly (removed %d hosts.toml file(s)): %v", nodeID, n, err)
 	}
 }
 

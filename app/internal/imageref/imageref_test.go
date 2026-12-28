@@ -1,6 +1,9 @@
 package imageref
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNormalize(t *testing.T) {
 	cases := map[string]string{
@@ -121,5 +124,22 @@ func TestRegistryLabel(t *testing.T) {
 	}
 	if got := RegistryLabel(ref, true); got != "registry.example.com" {
 		t.Errorf("RegistryLabel(%q, true) = %q, want %q", ref, got, "registry.example.com")
+	}
+}
+
+func TestValid(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("0a", 32)
+	for _, ref := range []string{"nginx", "user/app:v1", "localhost:5000/a/b_c-d:1.2", "registry.example.com/Team/app@" + digest, "[::1]:5000/x:1", "10.0.0.1:5000/x"} {
+		if n := Normalize(ref); !Valid(n) {
+			t.Errorf("%q refused", n)
+		}
+	}
+	for _, ref := range []string{"", "../x:1", "../../etc/x:1", "r.io/../x:1", "r.io//x:1", "r.io/x y:1", "r.io/x?a=b:1", "r.io/%2e/x:1", "r.io/x\n:1", `a".b/x:1`, "a..b/x:1", "r.io/" + strings.Repeat("a", maxRef)} {
+		if n := Normalize(ref); Valid(n) {
+			t.Errorf("%q accepted", n)
+		}
+	}
+	if !ValidDigest(digest) || ValidDigest("sha256:abc") || ValidDigest("sha256:"+strings.Repeat("0A", 32)) || ValidDigest("sha256:../"+strings.Repeat("a", 61)) {
+		t.Error("ValidDigest")
 	}
 }

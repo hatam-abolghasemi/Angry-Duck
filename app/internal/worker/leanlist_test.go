@@ -98,6 +98,9 @@ func newFakeLists() *fakeLists {
 		if i%3 == 0 {
 			img.Labels[RetainLabel] = fmt.Sprint(1790000000 + i)
 		}
+		if i == 4 {
+			img.Labels[pinnedLabel] = pinnedValue
+		}
 		f.images = append(f.images, img)
 	}
 	f.images = append(f.images, &imagesapi.Image{Name: "no-target"})
@@ -169,9 +172,12 @@ func TestLeanListingsMatchContainerdClient(t *testing.T) {
 	}
 
 	for _, label := range []string{"", RetainLabel, "io.cri-containerd.image", "absent"} {
-		type entry struct{ target, value string }
+		type entry struct {
+			target, value string
+			pinned        bool
+		}
 		got := map[string]entry{}
-		if err := leanImages(ctx, cc, label, func(name, target, value string) { got[name] = entry{target, value} }); err != nil {
+		if err := leanImages(ctx, cc, label, func(name, target, value string, pinned bool) { got[name] = entry{target, value, pinned} }); err != nil {
 			t.Fatal(err)
 		}
 		if len(got) != len(f.images) {
@@ -181,6 +187,9 @@ func TestLeanListingsMatchContainerdClient(t *testing.T) {
 			e := got[img.Name]
 			if e.target != img.GetTarget().GetDigest() {
 				t.Fatalf("%s: target %q, want %q", img.Name, e.target, img.GetTarget().GetDigest())
+			}
+			if want := img.Labels[pinnedLabel] == pinnedValue; e.pinned != want {
+				t.Fatalf("%s: label %q: pinned = %t, want %t", img.Name, label, e.pinned, want)
 			}
 			want := ""
 			if label != "" {
@@ -234,7 +243,7 @@ func TestParseImageRepeatedFields(t *testing.T) {
 	if err := proto.Unmarshal(b, &full); err != nil {
 		t.Fatal(err)
 	}
-	name, target, value, err := parseImage(b, "l")
+	name, target, value, _, err := parseImage(b, "l")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +261,7 @@ func TestLeanParsersRejectBrokenReplies(t *testing.T) {
 		var full imagesapi.ListImagesResponse
 		fullErr := proto.Unmarshal(b, &full)
 		err := eachMessage(b, 1, func(img []byte) error {
-			_, _, _, err := parseImage(img, "k")
+			_, _, _, _, err := parseImage(img, "k")
 			return err
 		})
 		if fullErr != nil && err == nil {

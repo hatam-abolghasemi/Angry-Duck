@@ -77,6 +77,10 @@ func NewPuller(runtime Runtime, nodeID string, labelRegistry bool) *Puller {
 	}
 }
 
+// maxOrderBody bounds the body of an order from the controller: an image
+// name and a few addresses.
+const maxOrderBody = 64 << 10
+
 // HandlePull accepts a pull order and runs it in the background. A second
 // order for an image already being pulled is accepted and joins it.
 func (p *Puller) HandlePull(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +89,7 @@ func (p *Puller) HandlePull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var order model.PullOrder
-	if err := json.NewDecoder(r.Body).Decode(&order); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxOrderBody)).Decode(&order); err != nil {
 		http.Error(w, "invalid json body", http.StatusBadRequest)
 		return
 	}
@@ -163,7 +167,7 @@ func (p *Puller) HandleCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var order model.PullOrder
-	if err := json.NewDecoder(r.Body).Decode(&order); err != nil || order.Image == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxOrderBody)).Decode(&order); err != nil || order.Image == "" {
 		http.Error(w, "invalid json body", http.StatusBadRequest)
 		return
 	}

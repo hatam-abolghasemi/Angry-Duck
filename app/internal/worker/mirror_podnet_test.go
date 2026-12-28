@@ -74,3 +74,47 @@ func TestHostsConfig_TokenHeaderAndRemoveOwn(t *testing.T) {
 		t.Error("Sync wrote again after RemoveOwn")
 	}
 }
+
+// Registry names come from image references on the node: none may lead a
+// write out of containerd's directory.
+func TestHostsConfig_RefusesNamesThatArentHosts(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "a", "certs.d")
+	h := &HostsConfig{ConfigDir: dir, Mirror: "127.0.0.1:18082", NodeID: "n1", Extra: []string{`x".evil`}}
+	h.Sync([]string{"../x:1", "..:1/x:1", "good.example.com:5000/x:1"}, true)
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != 1 || ents[0].Name() != "good.example.com:5000" {
+		t.Errorf("wrote %v", ents)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(root, "a")); len(ents) != 1 {
+		t.Errorf("wrote outside: %v", ents)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(dir, "good.example.com:5000")); len(ents) != 1 {
+		t.Errorf("left more than hosts.toml: %v", ents)
+	}
+}
+
+// A worker that was killed can't remove its files: the next one takes them
+// over, also those of registries with no image on the node.
+func TestHostsConfig_TakesOverAKilledWorkersFiles(t *testing.T) {
+	dir := t.TempDir()
+	old := &HostsConfig{ConfigDir: dir, Mirror: "10.0.0.1:18082", Token: "old", NodeID: "n1", Extra: []string{"gone.example.com"}}
+	old.Sync(nil, true)
+	p := filepath.Join(dir, "gone.example.com", "hosts.toml")
+
+	h := &HostsConfig{ConfigDir: dir, Mirror: "10.0.0.2:18082", Token: "new", NodeID: "n1"}
+	h.Sync(nil, true)
+	if b, _ := os.ReadFile(p); !strings.Contains(string(b), "10.0.0.2:18082") || strings.Contains(string(b), "old") {
+		t.Errorf("still the old worker's:\n%s", b)
+	}
+
+	// While the mirror can't listen, nothing points at its address, and
+	// Sync may write again later.
+	if n := h.RemoveStale(); n != 1 {
+		t.Errorf("RemoveStale removed %d, want 1", n)
+	}
+	h.Sync([]string{"gone.example.com/x:1"}, true)
+	if _, err := os.Stat(p); err != nil {
+		t.Error(err)
+	}
+}

@@ -346,18 +346,7 @@ func repoOfPath(p string) string {
 	return ""
 }
 
-func validDigest(d string) bool {
-	h, ok := strings.CutPrefix(d, "sha256:")
-	if !ok || len(h) != 64 {
-		return false
-	}
-	for _, c := range h {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return false
-		}
-	}
-	return true
-}
+func validDigest(d string) bool { return imageref.ValidDigest(d) }
 
 // hasLocal reports whether this node's content store holds digest: a stat
 // of the blob file when the store reads blobs directly, else the (cached)
@@ -812,6 +801,8 @@ type HostsConfig struct {
 	wrote  bool // Sync ran with the mirror on, so there may be files to remove
 	closed bool // set by RemoveOwn: no more writes
 	warned map[string]bool
+	// adopted: the files an earlier worker left were taken over.
+	adopted bool
 }
 
 // RemoveOwn removes every hosts.toml this worker wrote (marked, and
@@ -823,7 +814,23 @@ func (h *HostsConfig) RemoveOwn() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.closed = true
-	if h.Mirror == "" || !h.wrote {
+	if !h.wrote {
+		return 0
+	}
+	return h.removeOursLocked()
+}
+
+// RemoveStale removes the files an earlier worker left pointing at this
+// worker's mirror address, for while the mirror can't listen there. Sync
+// writes them again.
+func (h *HostsConfig) RemoveStale() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.removeOursLocked()
+}
+
+func (h *HostsConfig) removeOursLocked() int {
+	if h.Mirror == "" {
 		return 0
 	}
 	root := filepath.Join(h.HostRoot, h.ConfigDir)
@@ -844,6 +851,7 @@ func (h *HostsConfig) RemoveOwn() int {
 		}
 		if os.Remove(p) == nil {
 			n++
+			_ = os.Remove(p + hostsTemp)
 			_ = os.Remove(filepath.Join(root, e.Name())) // only if now empty
 		}
 	}
@@ -876,6 +884,15 @@ func (h *HostsConfig) Sync(images []string, enabled bool) {
 			hosts[e] = true
 		}
 	}
+	if enabled && !h.adopted {
+		// A worker that was killed left its files, with its token and, on
+		// the pod network, an address that may be another pod's by now:
+		// take over also those of registries with no image here.
+		h.adopted = true
+		for _, e := range h.markedLocked() {
+			hosts[e] = true
+		}
+	}
 	for _, img := range images {
 		if strings.HasPrefix(img, "sha256:") {
 			continue
@@ -899,6 +916,14 @@ func (h *HostsConfig) Sync(images []string, enabled bool) {
 	}
 	names := make([]string, 0, len(hosts))
 	for host := range hosts {
+		// The name becomes a directory in containerd's configuration.
+		if !imageref.ValidHost(host) {
+			if !h.warned[host] {
+				h.warned[host] = true
+				logging.Warnf("angryduck-worker[%s]: mirror: %q can't be a registry host; leaving it unmirrored", h.NodeID, host)
+			}
+			continue
+		}
 		names = append(names, host)
 	}
 	sort.Strings(names)
@@ -920,12 +945,42 @@ func (h *HostsConfig) Sync(images []string, enabled bool) {
 			logging.Warnf("angryduck-worker[%s]: mirror: %v", h.NodeID, err)
 			continue
 		}
-		if err := os.WriteFile(p, []byte(want), 0o600); err != nil {
+		if err := writeHostsToml(p, want); err != nil {
 			logging.Warnf("angryduck-worker[%s]: mirror: writing hosts.toml for %s: %v", h.NodeID, host, err)
 			continue
 		}
 		logging.Infof("angryduck-worker[%s]: mirror: containerd now asks the mirror first for %s", h.NodeID, host)
 	}
+}
+
+// markedLocked lists the registry directories holding a file of ours.
+func (h *HostsConfig) markedLocked() []string {
+	root := filepath.Join(h.HostRoot, h.ConfigDir)
+	entries, _ := os.ReadDir(root)
+	var out []string
+	for _, e := range entries {
+		if b, err := os.ReadFile(filepath.Join(root, e.Name(), "hosts.toml")); err == nil && bytes.HasPrefix(b, []byte(hostsMarker)) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// hostsTemp is the suffix hosts.toml is written under.
+const hostsTemp = ".angryduck-tmp"
+
+// writeHostsToml replaces p in one step: containerd reads it on every pull,
+// and half a file fails the pull.
+func writeHostsToml(p, content string) error {
+	tmp := p + hostsTemp
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func hostsToml(host, mirror, token string, resolve bool) string {

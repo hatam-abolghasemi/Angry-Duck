@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -217,6 +218,10 @@ func (rp *Reporter) diskUsage() (UtilizationResult, error) {
 	return FetchRootUtilization(rp.metricsURL, 5*time.Second)
 }
 
+// maxAckBody bounds the controller's answer to a report; the companion set
+// is the only part that grows, by about 75 bytes per image.
+const maxAckBody = 4 << 20
+
 // reportOnce sends one report. listMaxAge lets a tick reuse a listing
 // taken moments ago instead of running the same command again.
 func (rp *Reporter) reportOnce(listMaxAge time.Duration) {
@@ -292,7 +297,7 @@ func (rp *Reporter) reportOnce(listMaxAge time.Duration) {
 		return
 	}
 	var ack model.ReportAck
-	if err := json.NewDecoder(resp.Body).Decode(&ack); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxAckBody)).Decode(&ack); err != nil {
 		ack = model.ReportAck{} // an old or odd controller: send everything next time
 	}
 	rp.ackedInv = ack.InventoryHash

@@ -21,10 +21,11 @@ type fakeImages struct {
 	mu      sync.Mutex
 	targets map[string]string
 	labels  map[string]string // name -> RetainLabel value
+	pinned  map[string]bool   // targets
 	deleted []string
 }
 
-func (f *fakeImages) ImageTargetsLabeled(_ context.Context, label string) (map[string]string, map[string]string, error) {
+func (f *fakeImages) ImageTargetsLabeled(_ context.Context, label string) (map[string]string, map[string]string, map[string]bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := map[string]string{}
@@ -38,7 +39,7 @@ func (f *fakeImages) ImageTargetsLabeled(_ context.Context, label string) (map[s
 			labeled[v] = l
 		}
 	}
-	return out, labeled, nil
+	return out, labeled, f.pinned, nil
 }
 func (f *fakeImages) DeleteImages(_ context.Context, names ...string) error {
 	f.mu.Lock()
@@ -489,14 +490,14 @@ type slowListing struct {
 	during func()
 }
 
-func (s *slowListing) ImageTargetsLabeled(ctx context.Context, label string) (map[string]string, map[string]string, error) {
-	t, l, err := s.fakeImages.ImageTargetsLabeled(ctx, label)
+func (s *slowListing) ImageTargetsLabeled(ctx context.Context, label string) (map[string]string, map[string]string, map[string]bool, error) {
+	t, l, p, err := s.fakeImages.ImageTargetsLabeled(ctx, label)
 	if s.during != nil {
 		fn := s.during
 		s.during = nil
 		fn() // the order lands after the listing was taken
 	}
-	return t, l, err
+	return t, l, p, err
 }
 
 func TestGCListingOlderThanARetainOrderDoesNotUndoIt(t *testing.T) {
@@ -513,5 +514,20 @@ func TestGCListingOlderThanARetainOrderDoesNotUndoIt(t *testing.T) {
 	g.Tick(context.Background())
 	if len(f.deleted) != 0 {
 		t.Fatalf("removed %v: the order came in during the listing", f.deleted)
+	}
+}
+
+// containerd marks the sandbox image pinned: every new pod needs it, and no
+// container uses it.
+func TestGCNeverRemovesPinnedImages(t *testing.T) {
+	u := 0.90
+	g, f := gcFixture(t, &u, nil)
+	g.cfg.Settle = 0
+	addImage(g, f, "r.io/sandbox:1", "sha256:a1", 100*time.Hour)
+	addImage(g, f, "r.io/app:1", "sha256:a2", 100*time.Hour)
+	f.pinned = map[string]bool{"sha256:a1": true}
+	g.Tick(context.Background())
+	if got := removedTags(f); got != "r.io/app:1" {
+		t.Errorf("removed %s", got)
 	}
 }

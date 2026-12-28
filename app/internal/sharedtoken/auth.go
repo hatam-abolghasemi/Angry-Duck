@@ -44,10 +44,9 @@ func (m Mode) String() string {
 // Auth guards the control-plane endpoints (/report on the controller,
 // /pull and /pull/cancel on workers) with the shared token.
 //
-// With no token configured, Guard passes everything through: that is a
-// deployment without the Secret, where rescue, propagation and the mirror
-// are already off, so there is no token to leak and preheat keeps working
-// as before.
+// With no token configured, no request can be valid: under Enforce they are
+// all rejected, so a missing Secret never opens an endpoint. Warn lets them
+// through.
 type Auth struct {
 	Token string
 	Mode  Mode
@@ -56,14 +55,15 @@ type Auth struct {
 	lastLog map[string]time.Time
 }
 
-// warnEvery rate-limits Warn-mode log lines per endpoint, since workers
-// report on a short interval.
+// warnEvery rate-limits log lines about requests without a valid token, per
+// endpoint: workers report on a short interval, and anyone who can reach an
+// endpoint could otherwise fill the node's logs.
 const warnEvery = time.Minute
 
 // Guard wraps h for the endpoint called name.
 func (a *Auth) Guard(name string, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if a == nil || a.Token == "" || Valid(r, a.Token) {
+		if a == nil || Valid(r, a.Token) {
 			h(w, r)
 			return
 		}
@@ -72,22 +72,35 @@ func (a *Auth) Guard(name string, h http.HandlerFunc) http.HandlerFunc {
 			h(w, r)
 			return
 		}
-		logging.Warnf("angryduck: rejected unauthenticated %s %s from %s", r.Method, name, r.RemoteAddr)
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		why := ""
+		if a.Token == "" {
+			why = ": no token is configured here (create its Secret, then restart this pod)"
+		}
+		if a.due("rejected " + name) {
+			logging.Warnf("angryduck: rejected unauthenticated %s %s from %s%s (logged at most once every %s)", r.Method, name, r.RemoteAddr, why, warnEvery)
+		}
+		http.Error(w, "unauthorized"+why, http.StatusUnauthorized)
 	}
 }
 
 func (a *Auth) warn(name string, r *http.Request) {
+	if a.due(name) {
+		logging.Warnf("angryduck: AUTH_MODE=warn: allowed unauthenticated %s %s from %s (would be rejected under enforce)", r.Method, name, r.RemoteAddr)
+	}
+}
+
+// due reports whether the line called key may be logged now.
+func (a *Auth) due(key string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.lastLog == nil {
 		a.lastLog = map[string]time.Time{}
 	}
-	if time.Since(a.lastLog[name]) < warnEvery {
-		return
+	if time.Since(a.lastLog[key]) < warnEvery {
+		return false
 	}
-	a.lastLog[name] = time.Now()
-	logging.Warnf("angryduck: AUTH_MODE=warn: allowed unauthenticated %s %s from %s (would be rejected under enforce)", r.Method, name, r.RemoteAddr)
+	a.lastLog[key] = time.Now()
+	return true
 }
 
 // SetIfAny adds the token to an outgoing request when one is configured.
