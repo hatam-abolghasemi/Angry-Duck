@@ -32,16 +32,21 @@ func (s *Spread) EnableParallelUnpack(x LayerExtractor, max int) bool {
 		return false
 	}
 	s.extractor, s.extractMax = x, max
+	s.showSlots()
+	return true
+}
+
+// showSlots exports the node's unpack slots, once layers unpack side by side.
+func (s *Spread) showSlots() {
 	s.slotsHook.Do(func() {
 		metrics.OnScrape(func() {
 			s.mu.Lock()
-			inUse := s.extracting
+			inUse, max := s.extracting, s.extractMax
 			s.mu.Unlock()
 			unpackSlots.Set(float64(inUse), s.nodeID, "in_use")
 			unpackSlots.Set(float64(max), s.nodeID, "max")
 		})
 	})
-	return true
 }
 
 // parallelKickLocked starts what job can do now: unpacking while it arrives
@@ -85,7 +90,7 @@ func (s *Spread) parallelKickLocked(job string, j *unpackJob) {
 	}
 	bySeq(landed)
 	for _, l := range landed {
-		if s.extracting >= s.extractMax {
+		if !s.slotLocked(j) {
 			break
 		}
 		s.extracting++
@@ -93,10 +98,40 @@ func (s *Spread) parallelKickLocked(job string, j *unpackJob) {
 		s.workerStartLocked(j)
 		go s.extractWorker(job, j, l.LayerSpec)
 	}
-	if len(j.extracted) > 0 && !j.committing {
+	if !j.committing && nextCommitLocked(j) != nil {
 		j.committing = true
 		s.workerStartLocked(j)
 		go s.commitWorker(job, j)
+	}
+}
+
+// slotLocked says whether j may unpack one more layer now: within the node's
+// slots, or, for a job being finalized with nothing running, one beyond
+// them: registering its image must not wait on other spreads' transfers.
+func (s *Spread) slotLocked(j *unpackJob) bool {
+	return s.extracting < s.extractMax || j.finishing && j.workers == 0
+}
+
+// finishLocked lets a job being finalized unpack and commit everything it
+// can, and returns once nothing more can. Stopping it instead would throw
+// away layers already unpacked, for containerd to unpack them again one
+// after another. waited says whether anything was left to do. Caller holds
+// s.mu, let go while waiting.
+func (s *Spread) finishLocked(ctx context.Context, job string, j *unpackJob) (waited bool) {
+	j.finishing = true
+	for {
+		s.parallelKickLocked(job, j)
+		if !j.running || ctx.Err() != nil {
+			return waited
+		}
+		waited = true
+		idle := j.idle
+		s.mu.Unlock()
+		select {
+		case <-idle:
+		case <-ctx.Done():
+		}
+		s.mu.Lock()
 	}
 }
 
@@ -203,6 +238,20 @@ func (s *Spread) streamWorker(job string, j *unpackJob, l LayerSpec) {
 	s.mu.Unlock()
 }
 
+// nextCommitLocked is the lowest unpacked layer that may be committed now,
+// nil when all of them wait for a layer below. Caller holds s.mu.
+func nextCommitLocked(j *unpackJob) (next *extractedLayer) {
+	for c, e := range j.extracted {
+		if e.Parent != "" && !j.ready[e.Parent] && j.commitTried[c] {
+			continue
+		}
+		if next == nil || j.seq[c] < j.seq[next.ChainID] {
+			next = &e
+		}
+	}
+	return next
+}
+
 // commitWorker commits unpacked layers onto the layers below them, bottom
 // up, for as long as one can be: one whose layer below was unpacked here,
 // or (tried once) one whose layer below was already on the node.
@@ -210,16 +259,7 @@ func (s *Spread) commitWorker(job string, j *unpackJob) {
 	defer s.afterUnpack()
 	for {
 		s.mu.Lock()
-		var next *extractedLayer
-		for c, e := range j.extracted {
-			if e.Parent != "" && !j.ready[e.Parent] && j.commitTried[c] {
-				continue
-			}
-			if next == nil || j.seq[c] < j.seq[next.ChainID] {
-				e := e
-				next = &e
-			}
-		}
+		next := nextCommitLocked(j)
 		if next == nil || j.ctx.Err() != nil {
 			j.committing = false
 			s.workerDoneLocked(j)
@@ -268,8 +308,9 @@ func (s *Spread) commitWorker(job string, j *unpackJob) {
 	}
 }
 
-// discardExtracted removes what was unpacked but never committed (the
-// layer below never arrived here): finalize's own unpack does those.
+// discardExtracted removes what was unpacked but can't be committed (the
+// layer below failed, or this spread never fetched it): finalize's own
+// unpack does those.
 func (s *Spread) discardExtracted(j *unpackJob) {
 	if s.extractor == nil && s.streamExtractor == nil {
 		return

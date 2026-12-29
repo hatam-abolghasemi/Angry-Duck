@@ -340,14 +340,24 @@ func main() {
 		unpackParallel := 0
 		if unpacks && feat.SpreadUnpackParallel {
 			if err := store.EnableParallelUnpack(context.Background()); err != nil {
-				log.Printf("angryduck-worker[%s]: containerd unpacks landed layers one after another: %v", nodeID, err)
+				// It can't stack layers itself: with stream unpacking on,
+				// the worker does, for the layers it leaves to containerd.
+				if aerr := store.CanExtractLanded(); unpackStream && aerr == nil && sp.EnableLandedUnpack(store) {
+					unpackParallel = unpackSlots
+					log.Printf("angryduck-worker[%s]: containerd unpacks landed layers side by side, this worker stacks them: %v", nodeID, err)
+				} else {
+					log.Printf("angryduck-worker[%s]: containerd unpacks landed layers one after another: %v", nodeID, err)
+					if unpackStream && aerr != nil {
+						log.Printf("angryduck-worker[%s]: WARNING: this worker can't stack them either: %v", nodeID, aerr)
+					}
+				}
 			} else if sp.EnableParallelUnpack(store, unpackSlots) {
 				unpackParallel = unpackSlots
 			}
 		}
 		log.Printf("angryduck-worker[%s]: spread enabled: platform=%s transfer_timeout=%s streaming=%t resume=%t unpack_on_arrival=%t unpack_while_arriving=%t unpack_parallel=%d", nodeID, platform, timeout, streams, resumes, unpacks, unpackStream, unpackParallel)
 		timings.Spread, timings.Unpack = true, unpacks
-		timings.StreamUnpack, timings.ParallelUnpack = unpackStream, unpackParallel > 0
+		timings.StreamUnpack, timings.ParallelUnpack = unpackStream, store.ParallelUnpacks()
 	}
 
 	// Images being pulled or received right now: cleanup and repair never

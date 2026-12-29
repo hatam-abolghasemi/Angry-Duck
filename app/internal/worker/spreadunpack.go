@@ -75,6 +75,8 @@ type unpackJob struct {
 	streaming   bool // a layer is being unpacked while it arrives
 	committing  bool
 
+	finishing bool // finalize waits for everything to be unpacked
+
 	running bool
 	again   bool          // a layer landed during a run
 	idle    chan struct{} // closed when the run ends
@@ -108,6 +110,19 @@ func (s *Spread) EnableStreamUnpack(a LayerStreamApplier) bool {
 			s.extractMax = 2
 		}
 	}
+	return true
+}
+
+// EnableLandedUnpack has containerd unpack landed layers the worker doesn't
+// unpack itself (zstd) side by side, attached by the worker, where
+// containerd can't do it all (see landedextract.go). It needs stream
+// unpacking on.
+func (s *Spread) EnableLandedUnpack(x LandedLayerExtractor) bool {
+	if s.streamExtractor == nil {
+		return false
+	}
+	s.landedExtractor = x
+	s.showSlots()
 	return true
 }
 
@@ -364,16 +379,20 @@ func (s *Spread) withBlobStream(jctx context.Context, l LayerSpec, fn func(conte
 	return err
 }
 
-// unpackStop ends a job's early unpacking. Finalize waits for a layer
-// being unpacked right now (it is useful, and containerd's unpack would
-// otherwise unpack it again side by side); a drop cancels it. waited
-// says whether it had to wait for one.
+// unpackStop ends a job's early unpacking. Finalize lets it finish: every
+// layer it can still unpack when layers unpack side by side
+// (finishLocked), else the one being unpacked right now (containerd's
+// unpack would otherwise unpack it again next to it). A drop cancels it.
+// waited says whether finalize had to wait.
 func (s *Spread) unpackStop(ctx context.Context, job string, cancel bool) (waited bool) {
 	s.mu.Lock()
 	j := s.unpacks[job]
 	if j == nil {
 		s.mu.Unlock()
 		return false
+	}
+	if !cancel && (s.extractor != nil || s.streamExtractor != nil) {
+		waited = s.finishLocked(ctx, job, j)
 	}
 	// Kept, stopped, so a blob landing late doesn't start the job over;
 	// forgotten by pruneUnpacksLocked.
@@ -384,7 +403,7 @@ func (s *Spread) unpackStop(ctx context.Context, job string, cancel bool) (waite
 	if cancel || !running {
 		j.cancel()
 		s.discardExtracted(j)
-		return false
+		return waited
 	}
 	select {
 	case <-idle:

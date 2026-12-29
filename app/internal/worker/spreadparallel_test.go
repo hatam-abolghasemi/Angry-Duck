@@ -177,3 +177,54 @@ func TestSpreadParallelUnpackOncePerLayer(t *testing.T) {
 		t.Fatalf("committed %v", fx.order)
 	}
 }
+
+// A finalize that arrives while layers still unpack lets them finish and
+// commits them all, bottom up: none is thrown away for containerd to unpack
+// again, and none is left out for lack of a slot.
+func TestSpreadFinalizeKeepsLayersUnpackedSideBySide(t *testing.T) {
+	_, chains, fetches := unpackTestImage()
+	fx := newFakeExtractor()
+	fx.release = make(chan struct{})
+	sp, _ := newTestSpread(t, newFakeSpreadStore(), &fakeRegistry{}, nil, "n1")
+	sp.EnableUnpack(newFakeApplier())
+	sp.EnableParallelUnpack(fx, 2) // one layer has to wait for a slot
+	for _, i := range []int{2, 1, 0} {
+		sp.landed("s1", fetches[i])
+	}
+	done := make(chan bool)
+	go func() { done <- sp.unpackStop(context.Background(), "s1", false) }()
+	select {
+	case <-done:
+		t.Fatal("finalize didn't wait for the layers being unpacked")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(fx.release)
+	if !<-done {
+		t.Error("unpackStop says it didn't wait")
+	}
+	sp.wg.Wait()
+	if got := strings.Join(fx.order, ","); got != strings.Join(chains, ",") || fx.discarded != 0 {
+		t.Fatalf("committed %s, %d thrown away; want %s and none", got, fx.discarded, strings.Join(chains, ","))
+	}
+}
+
+// A finalize doesn't wait for a slot that another spread holds.
+func TestSpreadFinalizeDoesntWaitForAnotherSpreadsSlot(t *testing.T) {
+	_, chains, fetches := unpackTestImage()
+	fx := newFakeExtractor()
+	sp, _ := newTestSpread(t, newFakeSpreadStore(), &fakeRegistry{}, nil, "n1")
+	sp.EnableUnpack(newFakeApplier())
+	sp.EnableParallelUnpack(fx, 1)
+	sp.mu.Lock()
+	sp.extracting = 1 // held by another spread
+	sp.mu.Unlock()
+	for _, o := range fetches {
+		sp.landed("s1", o)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sp.unpackStop(ctx, "s1", false)
+	if ctx.Err() != nil || len(fx.order) != len(chains) {
+		t.Fatalf("committed %v (%v), want every layer", fx.order, ctx.Err())
+	}
+}

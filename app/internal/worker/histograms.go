@@ -61,7 +61,7 @@ var (
 
 	layerCommitSeconds = metrics.NewHistogramVec(
 		"angryduck_worker_layer_commit_seconds",
-		"Time to commit one unpacked layer's snapshot under its chainID. kind: in_place (unpacked onto the layer below, committed right after), onto_parent (unpacked on its own by containerd, committed onto the layer below), attach (unpacked on its own by this worker, its files moved onto the layer below, then committed). Successful commits only.",
+		"Time to commit one unpacked layer's snapshot under its chainID. kind: in_place (unpacked onto the layer below, committed right after), onto_parent (unpacked on its own by containerd, committed onto the layer below), attach (unpacked on its own by this worker, or for zstd by containerd, its files moved onto the layer below by this worker, then committed). Successful commits only.",
 		durationBuckets, "node", "kind")
 
 	snapshotReceiveSeconds = metrics.NewHistogramVec(

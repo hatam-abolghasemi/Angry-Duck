@@ -24,8 +24,9 @@ import (
 // Landed layers go to containerd's own unpack when the layer below is
 // there (its files are then charged to containerd, not the worker); the
 // worker unpacks a landed layer only when waiting for the layer below
-// would leave it idle. At most SPREAD_UNPACK_PARALLEL_MAX layers unpack at
-// once on the node, across spreads.
+// would leave it idle, and has containerd do it for one it doesn't unpack
+// itself (zstd, landedextract.go). At most SPREAD_UNPACK_PARALLEL_MAX
+// layers unpack at once on the node, across spreads.
 
 // LayerStreamExtractor unpacks a layer on its own while its blob arrives,
 // and attaches or discards it (see attach.go). ContainerdStore has it.
@@ -59,13 +60,14 @@ func (s *Spread) wholeKickLocked(job string, j *unpackJob) {
 	for c, l := range j.pending {
 		switch {
 		case j.busy[c]:
-		case l.arriving:
-			if !j.noStream[c] {
-				arriving = append(arriving, l)
-			} // else: unpacked once it lands
+		case l.arriving && !j.noStream[c]:
+			arriving = append(arriving, l)
+		case l.arriving && !j.finishing:
+			// Unpacked once it lands. A finalize says every blob has.
 		case j.waiting[c] && l.Parent != "" && !j.ready[l.Parent]:
 			// Waits for the layer below (unpacking it here failed once).
 		default:
+			l.arriving = false
 			landed = append(landed, l)
 		}
 	}
@@ -75,7 +77,7 @@ func (s *Spread) wholeKickLocked(job string, j *unpackJob) {
 	bySeq(arriving)
 	bySeq(landed)
 	for _, l := range append(arriving, landed...) {
-		if s.extracting >= s.extractMax {
+		if !s.slotLocked(j) {
 			break
 		}
 		s.extracting++
@@ -91,7 +93,7 @@ func (s *Spread) wholeKickLocked(job string, j *unpackJob) {
 			}
 		}()
 	}
-	if len(j.extracted) > 0 && !j.committing {
+	if !j.committing && nextCommitLocked(j) != nil {
 		j.committing = true
 		s.workerStartLocked(j)
 		working := memlimit.Working()
@@ -153,8 +155,8 @@ func (s *Spread) wholeStreamWorker(job string, j *unpackJob, l LayerSpec) {
 }
 
 // wholeLandedWorker unpacks a landed layer: through containerd onto the
-// layer below when that is here, else (rather than wait) by the worker on
-// its own from the landed blob, attached later.
+// layer below when that is here, else (rather than wait) on its own from
+// the landed blob, by the worker or (zstd) containerd, attached later.
 func (s *Spread) wholeLandedWorker(job string, j *unpackJob, l LayerSpec) {
 	defer s.afterUnpack()
 	start := time.Now()
@@ -181,6 +183,15 @@ func (s *Spread) wholeLandedWorker(job string, j *unpackJob, l LayerSpec) {
 			}
 		case own && streamUnpackable(l.MediaType):
 			x, err = s.extractStreaming(withUnpackMethod(j.ctx, unpackLandedOwn), lease, l)
+		case s.landedExtractor != nil && !streamUnpackable(l.MediaType):
+			// zstd: containerd unpacks it on its own, the worker attaches
+			// it (landedextract.go).
+			ctx, cancel := context.WithTimeout(j.ctx, unpackTimeout)
+			x, err = s.landedExtractor.ExtractLanded(ctx, lease, l)
+			cancel()
+			if err == nil && x.Present {
+				x = ExtractedLayer{}
+			}
 		}
 	}
 	s.mu.Lock()
@@ -205,6 +216,7 @@ func (s *Spread) wholeLandedWorker(job string, j *unpackJob, l LayerSpec) {
 		}
 	case errors.Is(err, errParentMissing) && !dropped:
 		j.waiting[l.ChainID] = true // containerd unpacks it once the layer below is here
+		delete(j.ready, l.Parent)   // unpacked once, gone since: don't retry in a loop
 	case !dropped:
 		delete(j.pending, l.ChainID)
 		spreadUnpacksTotal.Inc(s.nodeID, "failed")

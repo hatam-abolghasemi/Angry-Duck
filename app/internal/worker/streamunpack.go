@@ -133,6 +133,11 @@ func (s *ContainerdStore) EnableStreamUnpack(ctx context.Context) error {
 	if err := unix.Setxattr(d, "trusted.overlay.opaque", []byte{'y'}, 0); err != nil {
 		return fmt.Errorf("marking opaque directories: %w", err)
 	}
+	fi, err := os.Lstat(d)
+	if err != nil {
+		return err
+	}
+	s.fineTimes = fineTime(fi)
 	s.streamUnpack = true
 	return nil
 }

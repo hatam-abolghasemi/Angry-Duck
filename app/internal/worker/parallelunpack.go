@@ -50,10 +50,10 @@ var errRebaseIgnored = errors.New("containerd ignored the parent of a commit: pa
 
 // ExtractedLayer is a layer unpacked into a snapshot with no parent, not
 // committed yet. Present: the layer was already unpacked, nothing was.
-// ByWorker: the worker unpacked it while its blob arrived
-// (ExtractLayerStream); it is attached by moving its files into a snapshot
-// prepared on the layer below, which works on any containerd, and Implied
-// and RootEntry say what that attach must fix.
+// ByWorker: the worker attaches it (it unpacked it, ExtractLayerStream, or
+// had containerd do it, ExtractLanded), by moving its files into a snapshot
+// prepared on the layer below, which works on any containerd; Implied and
+// RootEntry say what that attach must fix.
 type ExtractedLayer struct {
 	Key       string
 	DiffID    string
@@ -138,6 +138,12 @@ func (s *ContainerdStore) ExtractLayer(ctx context.Context, lease string, l Laye
 	if !s.parallelUnpack.Load() {
 		return ExtractedLayer{}, errors.New("parallel unpacking is off")
 	}
+	return s.extractAlone(ctx, lease, l)
+}
+
+// extractAlone is ExtractLayer on any containerd: only the commit onto a
+// parent needs a recent one (ExtractLanded's attach doesn't).
+func (s *ContainerdStore) extractAlone(ctx context.Context, lease string, l LayerSpec) (ExtractedLayer, error) {
 	ctx = leases.WithLease(s.ns(ctx), lease)
 	sn := s.snapshotterSvc()
 	if _, err := sn.Stat(ctx, l.ChainID); err == nil {

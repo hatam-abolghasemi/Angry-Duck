@@ -89,6 +89,115 @@ func TestContainerd_StreamUnpackEveryLayerAtOnce(t *testing.T) {
 	if err := ref.Import(ctx, bytes.NewReader(ociArchive(t, img)), "linux/amd64"); err != nil {
 		t.Fatal(err)
 	}
+	sameLayers(t, ref, s, img)
+	resp := postSpread(t, srv, "/spread/finalize", spreadFinalizeOf(img, "wj"))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("finalize %d", resp.StatusCode)
+	}
+	noneLeftOver(t, s)
+}
+
+// zstd layers landing top first: containerd unpacks each on its own, on any
+// version, and the image finalized meanwhile gets every one of them
+// unpacked once, with exactly the files its own unpack makes.
+func TestContainerd_ZstdLayersSideBySide(t *testing.T) {
+	c := testClient(t)
+	ctx := context.Background()
+	s := streamStore(t, "zwhole")
+	layers := impliedLayers(time.Now().UnixNano())
+	for i := range layers {
+		layers[i].zstd = true
+	}
+	img, types := buildMixedImage(t, "angryduck.local/zwhole:1", layers...)
+	sp, srv := streamUnpackSpread(t, s, &rateRegistry{blobs: img.blobs}, "zwhole")
+	if err := s.CanExtractLanded(); err != nil {
+		t.Fatal(err)
+	}
+	if !sp.EnableLandedUnpack(s) {
+		t.Fatal("refused")
+	}
+	sp.SetUnpackSlots(2)
+	before := timings()
+	for i := len(img.layers) - 1; i >= 0; i-- {
+		postSpread(t, srv, "/spread/fetch", fetchOf(img, types, "zj", i))
+		if i > 0 {
+			sp.wg.Wait() // unpacked before the layer below is even here
+		}
+	}
+	for {
+		if ok, _ := s.HasBlob(img.layers[0]); ok {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	sp.wg.Wait()
+	resp := postSpread(t, srv, "/spread/finalize", spreadFinalizeOf(img, "zj"))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("finalize %d", resp.StatusCode)
+	}
+	d := timings().minus(before)
+	if n := int64(len(img.layers)); d.unpack[unpackLanded] != n || d.commit[commitAttach] != n-1 || d.commit[commitInPlace] != 1 {
+		t.Errorf("unpacks %v commits %v, want each layer unpacked once by containerd, the upper ones attached", d.unpack, d.commit)
+	}
+	ref := NewContainerdStore(c, testNS(t, "zwholeref"), "overlayfs")
+	if err := ref.Import(ctx, bytes.NewReader(ociArchive(t, img)), "linux/amd64"); err != nil {
+		t.Fatal(err)
+	}
+	sameLayers(t, ref, s, img)
+	noneLeftOver(t, s)
+}
+
+// A finalize sent as soon as the last blob landed, as the controller does,
+// keeps every layer unpacked so far: each is unpacked once.
+func TestContainerd_FinalizeMidUnpackUnpacksEachLayerOnce(t *testing.T) {
+	for _, zstd := range []bool{false, true} {
+		s := streamStore(t, "mid")
+		salt := time.Now().UnixNano()
+		var layers []compressedLayer
+		for i := int64(0); i < 4; i++ {
+			layers = append(layers, compressedLayer{zstd: zstd, entries: []fileEntry{
+				{name: "d/", typ: tar.TypeDir, mode: 0o755},
+				{name: "d/" + string(rune('a'+i)), typ: tar.TypeReg, mode: 0o644, body: noisyText(salt+i, 24<<20)}}})
+		}
+		img, types := buildMixedImage(t, "angryduck.local/mid:1", layers...)
+		sp, srv := streamUnpackSpread(t, s, &rateRegistry{blobs: img.blobs}, "mid")
+		if err := s.EnableParallelUnpack(context.Background()); err == nil {
+			sp.EnableParallelUnpack(s, 2)
+		} else {
+			sp.EnableLandedUnpack(s)
+		}
+		before := timings()
+		for i := range img.layers {
+			postSpread(t, srv, "/spread/fetch", fetchOf(img, types, "mj", i))
+		}
+		for _, d := range img.layers {
+			for ok := false; !ok; ok, _ = s.HasBlob(d) {
+				time.Sleep(time.Millisecond)
+			}
+		}
+		time.Sleep(20 * time.Millisecond) // the transfers' own last steps
+		resp := postSpread(t, srv, "/spread/finalize", spreadFinalizeOf(img, "mj"))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("finalize %d", resp.StatusCode)
+		}
+		d := timings().minus(before)
+		var unpacks, commits int64
+		for _, n := range d.unpack {
+			unpacks += n
+		}
+		for _, n := range d.commit {
+			commits += n
+		}
+		if n := int64(len(img.layers)); unpacks != n || commits != n || d.drain != 1 {
+			t.Errorf("zstd=%t: unpacks %v commits %v drains %d, want %d layers each unpacked and committed ahead, once", zstd, d.unpack, d.commit, d.drain, n)
+		}
+		noneLeftOver(t, s)
+	}
+}
+
+// sameLayers compares every layer of img in s with ref's.
+func sameLayers(t *testing.T, ref, s *ContainerdStore, img builtImage) {
+	t.Helper()
 	for i, ch := range img.chains {
 		want, got := tree(t, ref, ch), tree(t, s, ch)
 		if want == nil {
@@ -110,12 +219,13 @@ func TestContainerd_StreamUnpackEveryLayerAtOnce(t *testing.T) {
 			}
 		}
 	}
-	resp := postSpread(t, srv, "/spread/finalize", spreadFinalizeOf(img, "wj"))
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("finalize %d", resp.StatusCode)
-	}
+}
+
+// noneLeftOver: no snapshot of an unpack is left uncommitted.
+func noneLeftOver(t *testing.T, s *ContainerdStore) {
+	t.Helper()
 	left := 0
-	_ = s.snapshotterSvc().Walk(s.ns(ctx), func(_ context.Context, i snapshots.Info) error {
+	_ = s.snapshotterSvc().Walk(s.ns(context.Background()), func(_ context.Context, i snapshots.Info) error {
 		if i.Kind != snapshots.KindCommitted {
 			left++
 		}

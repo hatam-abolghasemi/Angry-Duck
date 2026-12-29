@@ -164,6 +164,7 @@ type Spread struct {
 	// Every layer unpacking at once while blobs arrive (see
 	// spreadwhole.go): nil when stream unpacking is off or can't extract.
 	streamExtractor LayerStreamExtractor
+	landedExtractor LandedLayerExtractor
 	slotsHook       sync.Once // registers the unpack slots gauge's scrape hook once
 }
 

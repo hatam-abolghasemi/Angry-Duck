@@ -80,6 +80,7 @@ type ContainerdStore struct {
 	// streamUnpack: layers are unpacked into snapshots by this worker
 	// while their blobs arrive (see streamunpack.go).
 	streamUnpack bool
+	fineTimes    bool // the snapshots' filesystem keeps nanoseconds
 	// parallelUnpack: containerd commits snapshots onto a parent, so
 	// layers are unpacked side by side (see parallelunpack.go).
 	parallelUnpack atomic.Bool
