@@ -16,13 +16,14 @@ traffic and leftovers, the transfers running right now), start collapsed: a
 row title on a healthy cluster, the panels one click away. Empty panels say so
 ("Nothing is stuck pulling right now"). Long tables page.
 
-A 0 is a real 0: the source was reporting, and nothing was stuck, running or
-counted. A series that comes and goes is drawn at 0 in between, so lines don't
-break. While the source itself is missing (the controller, a worker, kubelet
-or kube-state-metrics isn't scraped), numbers show a grey – and lines stop. A
-ratio or a duration with nothing to measure shows – too. *Workers Up*,
-*Workers* and *Controllers* do count to 0, because nobody reporting is what
-they are there to show.
+Missing data shows as 0, and lines run through without gaps: when nothing
+happened, and also when the source (the controller, a worker, kubelet or
+kube-state-metrics) wasn't scraped. So a 0 alone doesn't say that all is well;
+*Workers Up*, *Workers* and *Controllers* at 0 mean nobody is reporting. A
+duration or a ratio at 0 (*Median Release Time*, *Kubelet Pull p95*, *Mirror
+Hit Ratio*, *Next Removal In*) usually had nothing to measure in the range. A
+line named *none* stands in where there is nothing to name yet. Dates and
+texts in tables have no 0 and show –, and a table without rows says why.
 
 Numbers "in range" stay cheap on long ranges: counts and bytes are added up
 interval by interval (their sparkline shows when it happened), ratios,

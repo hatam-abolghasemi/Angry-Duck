@@ -137,13 +137,14 @@ Every panel, color and column width was chosen. When changing it:
 - **Panels don't hide themselves.** Grafana 13's "hide when no data" hid
   panels that had data; rare rows start collapsed instead, and empty panels
   say so.
-- **No made-up zeros.** No `or vector(0)` and no "0" for no data: a series
-  that only exists while something happens gets its 0 from its source,
-  `or 0 * count(angryduck_build_info{component="controller"})` (kubelet:
-  `kubelet_pod_start_duration_seconds_count`, kube-state-metrics:
-  `kube_node_status_condition{condition="DiskPressure"}`). A stat of the
-  current value ends in `or vector(NaN)` and reads the *last* value, so it
-  shows – instead of the last number seen.
+- **Missing data is 0, and lines have no gaps.** A query without labels ends
+  in `or vector(0)` (a `histogram_quantile` needs `>= 0` first: it gives NaN).
+  One with labels adds `or 0 * group by (label) (last_over_time(metric[$__range]
+  @ end()))`, which costs one evaluation per query, not one per step, and a
+  *none* series for when the range holds nothing at all. Time series set
+  `spanNulls: true` and no log scale (it has no 0; use symlog); stats and
+  number columns set `noValue` to 0 in their unit. In a state timeline 0 is a
+  state, so a gap there gets a state of its own unless 0 is the idle one.
 - Every query must parse: run each through Prometheus's parser (or Explore)
   before committing.
 

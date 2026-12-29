@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The dashboard shows missing data as 0**, and lines no longer break: 0
+  instead of a grey – or an empty chart, on every tab. This takes back 1.16.0's
+  rule. Ratios and durations with nothing to measure are 0 too, so *Mirror Hit
+  Ratio* is red at 0% on a quiet cluster. Import the dashboard again to get it.
+
 ## 1.16.0
 
 How long releases take, from the push to the last new pod Ready, and how
