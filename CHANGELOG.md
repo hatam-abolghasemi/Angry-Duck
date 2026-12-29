@@ -1,7 +1,29 @@
 # Changelog
 
-## Unreleased
+## 1.16.1
 
+Images of several layers register faster once their last layer is there: in
+about half the time in our measurements. No setting needs a change.
+
+### Fixed
+
+- **Layers unpacked ahead were thrown away when the image registered**, then
+  unpacked again by containerd, one after another. It hit every image whose
+  layers unpack side by side (containerd 2.2+, or
+  `SPREAD_UNPACK_STREAM_ENABLED` on any version) and were still unpacking
+  when the last one landed. Registering now lets them finish. In *Registering
+  a Spread Image*, time moves from *import unpack* to *drain*, and the sum
+  drops.
+
+### Changed
+
+- **zstd layers unpack side by side on containerd 1.x too**, with
+  `SPREAD_UNPACK_STREAM_ENABLED` on: containerd unpacks several at once and
+  the worker stacks them. Before, one at a time. The worker's memory stays the
+  same; containerd's rises while it unpacks. `SPREAD_UNPACK_PARALLEL_MAX`
+  (default `0`: a quarter of the node's CPUs, at least 2) sets how many, and
+  `SPREAD_UNPACK_PARALLEL_ENABLED=false` turns it off. See [how much
+  faster](docs/stream-unpack.md#how-much-faster).
 - **The dashboard shows missing data as 0**, and lines no longer break: 0
   instead of a grey – or an empty chart, on every tab. This takes back 1.16.0's
   rule. Ratios and durations with nothing to measure are 0 too, so *Mirror Hit
