@@ -194,9 +194,10 @@ is ready almost as soon as its last layer lands.
   if its uncompressed digest chains to the chainID the image's config
   names. Anything else is dropped, and the layer is left to the image's own
   unpack.
-- **Finalize finishes the rest.** It waits for a layer still being
-  unpacked, then containerd's unpack finds the unpacked layers and skips
-  them. A layer the node held before the push (no fetch order for it), and
+- **Finalize finishes the rest.** It waits for the layer still being
+  unpacked (every layer, when they unpack [side by
+  side](#unpacking-layers-side-by-side)), then containerd's unpack finds the
+  unpacked layers and skips them. A layer the node held before the push (no fetch order for it), and
   everything above it, is unpacked there as before.
 - **Held by the job's lease**, like the blobs, so nothing is collected before
   the image references it. A superseded or dropped job stops unpacking and
@@ -227,7 +228,8 @@ containerd still does the unpacking: the worker needs nothing new.
 - **Found at startup.** The worker asks containerd whether its snapshotter
   has the capability, then commits a throwaway snapshot onto another and
   reads the parent back. Anything else, containerd 1.x included: one at a
-  time, as before. The startup log says which:
+  time, unless [unpacking while blobs arrive](stream-unpack.md) is on: then
+  the worker stacks the layers itself, on any version. The startup log says which:
   `spread enabled: ... unpack_parallel=4`, or `unpacking layers one after
   another: ...` with the reason.
 - **Checked as before**, and more: a layer is committed only if its content
@@ -245,6 +247,10 @@ containerd still does the unpacking: the worker needs nothing new.
   gets default owner and mode instead of those of the layers below. Image
   builders (BuildKit, Docker) always write the entry. If yours are
   hand-made, set `SPREAD_UNPACK_PARALLEL_ENABLED=false`.
+- **Finalize lets it finish.** The image usually finalizes while layers still
+  unpack: all of them are unpacked and committed first. A finalize never
+  waits for a slot other spreads hold: with none free, it unpacks one layer
+  beyond them.
 - **At most `SPREAD_UNPACK_PARALLEL_MAX` at once** on a node, across all
   spreads (default: a quarter of the node's CPUs, at least 2): the work runs
   in containerd, next to the node's workloads.

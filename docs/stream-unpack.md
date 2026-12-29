@@ -74,9 +74,16 @@ When it can't help, nothing changes from unpacking on arrival:
 - If unpacking while arriving fails for any reason (the transfer is cut, a
   check fails, a write is refused), the layer is unpacked through containerd
   once its blob lands (`stream_failed`).
-- **zstd layers** are unpacked once they land, through containerd. A zstd
+- **zstd layers** are unpacked once they land, by containerd. A zstd
   decoder holds the frame's whole window (8 MiB with common settings): about
   13 MiB more for the worker while it runs, over the worker's memory budget.
+  They still unpack **side by side**: containerd unpacks each into a snapshot
+  of its own, and the worker attaches it as in step 4. containerd doesn't
+  say which directories a layer only implies, so the worker tells them by
+  their time: one the layer lists has its entry's, in whole seconds, one it
+  implies has the moment it was written. On a filesystem without sub-second
+  times (ext4 with 128-byte inodes) this stays off, as it does with
+  `SPREAD_UNPACK_PARALLEL_ENABLED=false`: one layer at a time.
 - Snapshotters other than overlayfs, and overlayfs with `userxattr`
   (rootless), are left to containerd.
 
@@ -132,6 +139,9 @@ What stays true:
   profile that allows mount: the chart sets `appArmorProfile: Unconfined`
   with stream unpack on (Kubernetes 1.30+). Without it the worker logs a
   warning and the records stay as before.
+- **containerd's memory**, with zstd layers: a decoder for each layer it
+  unpacks at once. In the measurement below its peak went from about 95 to
+  155 MiB with four at once, for about a second.
 - **CPU.** The same work containerd would do (decompressing, hashing,
   writing), done by the worker instead, a bit sooner and a bit faster.
 
@@ -179,7 +189,18 @@ arriving:
 | 400 MiB/s | first order to image registered | 7.62–7.68 s | 6.45–6.55 s |
 | | after the last byte landed | 5.12–5.37 s | 0.97–1.45 s |
 
-The earlier numbers below are from before 1.14.3, when only one layer at a
+Since 1.16.1, a 13-layer image (25,850 files, 640 MiB unpacked, 278 MiB
+zstd) on a 4-vCPU VM, finalized as soon as its last blob landed, as the
+controller does. Time from then to the image registered:
+
+| containerd | Layers at once | 1.16.0 | 1.16.1 |
+|---|---|---|---|
+| 1.7.27 | 2 | 2.2–2.3 s | 1.2–1.4 s |
+| 1.7.27 | 4 | 2.3–2.5 s | 1.1 s |
+| 2.2.1 | 4 | 2.0–2.2 s | 1.1 s |
+| 1.7.27, gzip instead of zstd | 4 | 6.3–7.5 s | 1.4–1.7 s |
+
+The largest layer sets the floor. The earlier numbers below are from before 1.14.3, when only one layer at a
 time could unpack while it arrived.
 
 Measured on a 2-vCPU VM with containerd 1.7.27 (integration benchmarks in

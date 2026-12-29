@@ -110,7 +110,7 @@ SPREAD_ENABLED                    blob-by-blob spreading
   SPREAD_BOTTOM_UP_ENABLED        lowest layers first
   SPREAD_UNPACK_ENABLED           unpacking as layers land
     SPREAD_UNPACK_STREAM_ENABLED    ... while they arrive (off by default)
-    SPREAD_UNPACK_PARALLEL_ENABLED  ... side by side (containerd 2.2+)
+    SPREAD_UNPACK_PARALLEL_ENABLED  ... side by side (containerd 2.2+, or with STREAM)
 PROPAGATE_ENABLED                 whole-image propagation
 RESCUE_ENABLED                    rescue
 MIRROR_ENABLED                    mirror

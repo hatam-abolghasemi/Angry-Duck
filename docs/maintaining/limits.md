@@ -54,8 +54,12 @@ until the image was removed. The kernel's records of the files written
 after the last unpack; where the worker can't mount its cgroup (AppArmor,
 Kubernetes before 1.30, cgroup v1) they stay until the image is removed or
 memory runs short. zstd
-layers are unpacked once they land: their decoder holds a large window in
-memory. Before 1.14.2, with parallel unpacking on, it never ran (a layer
+layers are unpacked once they land, by containerd: their decoder holds a
+large window in memory. The worker tells the directories such a layer only
+implies by their modification time (`landedextract.go`): a layer whose
+listed directories carry sub-second times later than the start of its unpack
+would have them take the owner and mode of the layer below. No image builder
+writes such layers. Before 1.14.2, with parallel unpacking on, it never ran (a layer
 waited for the layer below to be unpacked by the same spread); watch
 `angryduck_worker_spread_unpacks_total{result=~"streamed|stream_failed"}`
 on the first clusters running it.
